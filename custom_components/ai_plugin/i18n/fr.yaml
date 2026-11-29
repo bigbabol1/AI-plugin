@@ -20,6 +20,8 @@ labels:
 templates:
   # The reply to leaving.
   farewell: "À plus tard."
+  # Quoting the announcement someone just heard. {text} is the sentence.
+  what_was_said: "C'était une annonce à {time} : « {text} »"
   play_station: "Joue la station de radio {name}."
   attr_state:        "La {label} est de {val}{unit}."
   attr_pct:          "La {label} est à {val}%."
@@ -91,6 +93,14 @@ patterns:
   # The user saying they are leaving: a short goodbye, never a fact to keep.
   leaving:
     - '^(?:(?:bon|bon\s+ben|allez|ok)\s+)?je\s+(?:pars|m[\x27’]en\s+vais|sors|file|y\s+vais)(?:\s+maintenant)?$'
+  # Asking what was just said: answered from the last announcement when
+  # one came after the assistant's last reply. The whole message.
+  what_was_said:
+    - '^(?:pardon\s+)?qu[\x27’ ]?est[- ]ce\s+que\s+(?:tu\s+as|vous\s+avez)\s+(?:dit|annoncé)$'
+    - '^(?:pardon\s+)?(?:tu\s+as|vous\s+avez)\s+dit\s+quoi$'
+    - '^(?:pardon\s+)?qu[\x27’ ]?(?:as[- ]tu|avez[- ]vous)\s+dit$'
+    - '^(?:pardon\s+)?c[\x27’ ]?(?:était|etait)\s+quoi(?:\s+ça)?$'
+    - '^(?:pardon\s+)?(?:(?:tu\s+peux|pouvez[- ]vous)\s+)?répéter(?:\s+s[\x27’ ]il\s+(?:te|vous)\s+plaît)?$'
   # Forgetting the conversation diary, not a saved fact.
   diary_forget:
     - '\boublie\s+(?:toutes\s+)?(?:nos|mes|les|ces)\s+(?:anciennes\s+)?(?:conversations?|discussions?)\b'

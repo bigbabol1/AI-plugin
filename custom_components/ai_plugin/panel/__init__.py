@@ -78,7 +78,8 @@ async def async_setup_panel(hass: HomeAssistant, entry: ConfigEntry) -> None:
             sidebar_title="AI Plugin",
             sidebar_icon="mdi:creation",
             module_url=f"{STATIC_URL}/{_JS}?v={version}",
-            require_admin=True,
+            # Everyone sees the status page; the settings stay admin-only (api.py).
+            require_admin=False,
             config={},
         )
         state["panel"] = True

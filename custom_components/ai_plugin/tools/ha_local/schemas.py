@@ -194,7 +194,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     },
                     "except_area": {
                         "type": "string",
-                        "description": "A room to leave out, when the user says 'except'.",
+                        "description": "A room, or one device by its name, to leave out when the user says 'except'.",
                     },
                 },
                 "required": ["domain", "action"],

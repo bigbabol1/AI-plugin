@@ -566,27 +566,91 @@ async def test_a_lamp_is_found_by_its_alias(patched_registries) -> None:
     """'bed left' is an alias of a German-named lamp; only that lamp changes.
     Before, the name missed, and the model then set the whole room."""
     areas = [_area("a1", "bedroom")]
-    left = _entity("light.bett_links", area_id="a1")
+    left = _entity("light.nachttisch_links", area_id="a1")
     left.aliases = {"Bed left", None}
-    ents = [left, _entity("light.bett_rechts", area_id="a1")]
+    ents = [left, _entity("light.nachttisch_rechts", area_id="a1")]
     states = {
-        "light.bett_links": SimpleNamespace(state="on", attributes={"brightness": 255, "friendly_name": "Bett Links"}),
-        "light.bett_rechts": SimpleNamespace(state="off", attributes={"friendly_name": "Bett Rechts"}),
+        "light.nachttisch_links": SimpleNamespace(state="on", attributes={"brightness": 255, "friendly_name": "Nachttisch Links"}),
+        "light.nachttisch_rechts": SimpleNamespace(state="off", attributes={"friendly_name": "Nachttisch Rechts"}),
     }
     hass, ar_, er_, dr_ = _make_hass(areas, ents, states)
     patched_registries(ar_, er_, dr_)
 
     await HALocalToolRegistry(hass)._set_brightness(command="set", level=60, name="bed left")
-    assert _calls(hass) == {60: ["light.bett_links"]}
+    assert _calls(hass) == {60: ["light.nachttisch_links"]}
 
 
 async def test_an_unknown_lamp_does_not_widen_to_the_room(patched_registries) -> None:
     areas = [_area("a1", "bedroom")]
-    ents = [_entity("light.bett_links", area_id="a1")]
-    states = {"light.bett_links": _state("on", 255)}
+    ents = [_entity("light.nachttisch_links", area_id="a1")]
+    states = {"light.nachttisch_links": _state("on", 255)}
     hass, ar_, er_, dr_ = _make_hass(areas, ents, states)
     patched_registries(ar_, er_, dr_)
 
     out = await HALocalToolRegistry(hass)._set_brightness(command="set", level=60, name="sofa")
     assert out.startswith("No exposed light matches 'sofa'")
     hass.services.async_call.assert_not_awaited()
+
+
+# ── one light of the room, named in the words but not by the model ───────────
+
+
+def _bedroom(patched_registries, brightness: int = 128):
+    """Two bed lamps named in German with English aliases, and a third lamp."""
+    areas = [_area("bed", "Bedroom", ("Schlafzimmer",))]
+    left = _entity("light.lamp_l", area_id="bed")
+    left.name, left.aliases = "Nachttisch Links", {"bed left", "left bed light", None}
+    right = _entity("light.lamp_r", area_id="bed")
+    right.name, right.aliases = "Nachttisch Rechts", {"bed right", "right bed light"}
+    swirl = _entity("light.swirl", area_id="bed")
+    swirl.name, swirl.aliases = "Curly", {"printed lamp"}
+    states = {e: _state("on", brightness) for e in ("light.lamp_l", "light.lamp_r", "light.swirl")}
+    hass, ar_, er_, dr_ = _make_hass(areas, [left, right, swirl], states)
+    dr_.async_get.return_value = SimpleNamespace(area_id="bed")
+    patched_registries(ar_, er_, dr_)
+    reg = HALocalToolRegistry(hass)
+    reg._is_exposed = lambda eid: True
+    return hass, reg
+
+
+@pytest.mark.parametrize(
+    ("said", "level", "lit"),
+    [
+        # Heard for "bed left to 40%" and "bed right to 80%" (2026-11-28).
+        ("That left to 40%.", 40, ["light.lamp_l"]),
+        ("But left to 40%.", 40, ["light.lamp_l"]),
+        ("Put that right side light to 80%.", 80, ["light.lamp_r"]),
+        ("Nachttisch links auf 40 Prozent.", 40, ["light.lamp_l"]),
+        # Both bed lamps, not the third light.
+        ("Set the bed lights to 40%.", 40, ["light.lamp_l", "light.lamp_r"]),
+        ("Set Curly to 10%.", 10, ["light.swirl"]),
+    ],
+)
+async def test_the_lights_named_in_the_words_are_set(patched_registries, said, level, lit) -> None:
+    hass, reg = _bedroom(patched_registries)
+    out = await reg.call_tool(
+        "set_brightness", {"command": "set", "level": level},
+        device_id="sat1", user_message=said,
+    )
+    assert out.startswith("OK"), out
+    assert _calls(hass) == {level: lit}
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Set the lights to 40%.",
+        "Set the bedroom to 40%.",
+        "Schlafzimmer auf 40 Prozent.",
+        "Set all the lights in here to 40%.",
+        "Dim it to 40 please.",
+    ],
+)
+async def test_without_a_name_the_whole_room_is_set(patched_registries, said) -> None:
+    hass, reg = _bedroom(patched_registries)
+    out = await reg.call_tool(
+        "set_brightness", {"command": "set", "level": 40},
+        device_id="sat1", user_message=said,
+    )
+    assert out.startswith("OK"), out
+    assert _calls(hass) == {40: ["light.lamp_l", "light.lamp_r", "light.swirl"]}

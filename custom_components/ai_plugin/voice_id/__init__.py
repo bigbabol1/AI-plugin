@@ -350,8 +350,32 @@ class VoiceIDManager:
     # ── identification (LLM turns only) ─────────────────────────────────────
 
     def should_identify(self, text: str, device_id: str | None, user_id: str | None) -> bool:
-        return bool(
-            self.enabled and device_id and user_id is None and self.has_profiles() and text
+        """Whether this turn's speaker is unknown and worth fingerprinting.
+
+        A turn with no login, or one on a login that no person is linked to:
+        a wall tablet signed in as a shared "Tablet" account says nothing
+        about who stands in front of it (2026-11-28, from a fork's idea). On
+        such a login only a spoken turn counts, one whose audio the STT
+        pass-through kept; a typed message keeps the login as before. A
+        login that belongs to a person is never second-guessed: a voice that
+        fails to match would otherwise cost the owner their own memory.
+        """
+        if not (self.enabled and device_id and text and self.has_profiles()):
+            return False
+        if user_id is None:
+            return True
+        return (
+            not self._login_has_person(user_id)
+            and self.buffers.peek_clip(text) is not None
+        )
+
+    def _login_has_person(self, user_id: str) -> bool:
+        """True when ``user_id`` is a person's login or a person's memory key."""
+        if user_id.startswith("person_"):
+            return True
+        return any(
+            state.attributes.get("user_id") == user_id
+            for state in self._hass.states.async_all("person")
         )
 
     async def async_identify(self, text: str, device_id: str) -> Identity | None:

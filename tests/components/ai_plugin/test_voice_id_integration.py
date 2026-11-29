@@ -139,6 +139,31 @@ def test_should_identify_only_for_anonymous_voice_turns_with_profiles() -> None:
     assert not mgr.should_identify("hi", None, None)
 
 
+def test_a_shared_login_with_no_person_is_identified_when_spoken() -> None:
+    """A wall tablet signed in as a shared account: the login names no one,
+    so the voice decides who speaks, but only for a spoken turn."""
+    mgr = _manager([ANNA])
+    mgr._data["profiles"]["person.anna"] = [{"vec": [1.0], "mic_group": "x"}]
+    assert not mgr.should_identify("turn on the light", "tablet", "u-tablet")  # typed
+    mgr.buffers.put("turn on the light", b"\x00\x01" * 100)
+    assert mgr.should_identify("Turn on the light.", "tablet", "u-tablet")
+    # A person's own login and a voice memory key stay as they are.
+    assert not mgr.should_identify("Turn on the light.", "tablet", "u-anna")
+    assert not mgr.should_identify("Turn on the light.", "tablet", "person_ben")
+    # Peeking leaves the audio for the identification itself.
+    assert mgr.buffers.peek_clip("turn on the light") is not None
+
+
+async def test_a_shared_login_turn_is_answered_as_the_recognised_person() -> None:
+    mgr = _manager([ANNA, BEN], embedder=_FakeEmbedder(_unit(1, 0.05)))
+    await _enroll(mgr, "person.anna", _unit(1, 0))
+    await _enroll(mgr, "person.ben", _unit(0, 1))
+    mgr.buffers.put("what is on my list", b"\x00\x01" * 100)
+    assert mgr.should_identify("What is on my list?", "tablet", "u-tablet")
+    ident = await mgr.async_identify("What is on my list?", "tablet")
+    assert ident is not None and ident.person_id == "person.anna"
+
+
 # ── LLM-only trigger (the user's requirement) ─────────────────────────────────
 
 

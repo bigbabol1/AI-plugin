@@ -327,3 +327,81 @@ async def test_a_satellite_still_gets_silence(patched):
     patched(hass, ent_reg, dev_reg)
 
     assert await async_try_action_shortcut(hass, "turn on the TV", lang="en") == (True, "")
+
+
+# ── a mangled name that still points to one device of the room ───────────────
+
+
+def _bedroom_hass(patched, monkeypatch, caller_area="bedroom"):
+    ents = [
+        _entity("light.lamp_l", name="Nachttisch Links", aliases=("bed left", "left bed light"), area_id="bedroom"),
+        _entity("light.lamp_r", name="Nachttisch Rechts", aliases=("bed right", "right bed light"), area_id="bedroom"),
+        _entity("light.main", name="Hugo", aliases=("ceiling light",), area_id="bedroom"),
+        _entity("light.hall_left", name="Hall Left", area_id="hall"),
+    ]
+    devices = [SimpleNamespace(id="sat1", area_id=caller_area)]
+    hass, ent_reg, dev_reg = _make_hass(ents, devices)
+    patched(hass, ent_reg, dev_reg)
+    areas = [
+        SimpleNamespace(id="bedroom", name="Bedroom", aliases={"Schlafzimmer"}),
+        SimpleNamespace(id="hall", name="Hall", aliases=set()),
+    ]
+    area_reg = MagicMock()
+    area_reg.async_list_areas.return_value = areas
+    area_reg.async_get_area.side_effect = lambda aid: next((a for a in areas if a.id == aid), None)
+    import homeassistant.helpers.area_registry as ar_mod
+
+    monkeypatch.setattr(ar_mod, "async_get", lambda h: area_reg)
+    return hass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("msg", "lang", "service", "eid"),
+    [
+        # Heard for "bed left" / "bed right" on the bedroom satellite (2026-11-28).
+        ("Switch off the left one.", "en", "turn_off", "light.lamp_l"),
+        ("Turn off that left.", "en", "turn_off", "light.lamp_l"),
+        ("Turn on that right side light.", "en", "turn_on", "light.lamp_r"),
+        ("Schalte links aus.", "de", "turn_off", "light.lamp_l"),
+    ],
+)
+async def test_what_is_left_of_a_name_finds_the_rooms_lamp(patched, monkeypatch, msg, lang, service, eid):
+    hass = _bedroom_hass(patched, monkeypatch)
+    result = await async_try_action_shortcut(hass, msg, lang=lang, device_id="sat1")
+    assert result == (True, "")
+    assert _last_call(hass)[1:] == (service, eid)
+
+
+@pytest.mark.asyncio
+async def test_a_room_named_in_the_words_is_the_scope(patched, monkeypatch):
+    """From the hall, "left in the bedroom" is the bed lamp, not Hall Left."""
+    hass = _bedroom_hass(patched, monkeypatch, caller_area="hall")
+    result = await async_try_action_shortcut(
+        hass, "Turn off left in the bedroom", lang="en", device_id="sat1"
+    )
+    assert result == (True, "")
+    assert _last_call(hass)[2] == "light.lamp_l"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "Turn off the lights.",          # names none: the room is the model's
+        "Turn off the bed lights.",      # names two: not a single device
+        "Turn on the coffee machine.",   # "coffee" is no lamp's word here
+        "Turn on the left fridge.",      # "fridge" is not the bed lamp's
+    ],
+)
+async def test_words_that_do_not_point_to_one_device_go_to_the_model(patched, monkeypatch, msg):
+    hass = _bedroom_hass(patched, monkeypatch)
+    assert await async_try_action_shortcut(hass, msg, lang="en", device_id="sat1") is None
+    hass.services.async_call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_without_a_room_nothing_is_guessed(patched, monkeypatch):
+    """A text chat with no satellite and no room named."""
+    hass = _bedroom_hass(patched, monkeypatch)
+    assert await async_try_action_shortcut(hass, "Turn off that left.", lang="en") is None

@@ -22,6 +22,10 @@ from .formatting import _s
 
 _LOGGER = logging.getLogger(__name__)
 
+from ...device_words import LIGHT_WORDS_RE as _LIGHT_WORDS_RE  # noqa: E402,F401
+from ...device_words import named_in as _named_in  # noqa: E402
+from ...device_words import norm_device_words as _norm_device_words  # noqa: E402
+
 
 # White shades are colour TEMPERATURES, not colours. HA's colour names
 # have no "warm white", so HassLightSet(color="warm white") is refused
@@ -282,6 +286,47 @@ _DOMAIN_SERVICE_MAP: dict[str, dict[str, str]] = {
 class LightToolsMixin:
     """set_area_state / set_brightness."""
 
+    def _devices_named_in(
+        self, text: str, domain: str, exposed_only: bool = True
+    ) -> tuple[dict[str, str], str]:
+        """Devices of ``domain`` whose whole name (or an alias) is in ``text``.
+
+        Returns {entity_id: name} and the text with those names taken out.
+        "Lamp" and "light" count as the same word, so "the table light" finds
+        the lamp called "Table lamp". A name that is also a room's name stays
+        the room's: "except the kitchen" leaves the kitchen out, not a light
+        called "Kitchen".
+        """
+        norm = _norm_device_words(text)
+        if not norm.strip() or not domain:
+            return {}, text
+        rooms = set()
+        for a in ar.async_get(self._hass).async_list_areas():
+            rooms.add(_norm_device_words(_s(a.name)).strip())
+            rooms.update(
+                _norm_device_words(_s(al)).strip() for al in (getattr(a, "aliases", None) or ())
+            )
+        candidates: list[tuple[str, str, str]] = []
+        for eid, entry in er.async_get(self._hass).entities.items():
+            if not eid.startswith(f"{domain}."):
+                continue
+            if exposed_only and not self._is_exposed(eid):
+                continue
+            st = self._hass.states.get(eid)
+            shown = _s(st.attributes.get("friendly_name")) if st else ""
+            for n in (shown, _s(entry.name), _s(entry.original_name),
+                      *(_s(a) for a in (getattr(entry, "aliases", None) or ()) if a)):
+                key = _norm_device_words(n).strip()
+                if len(key) >= 3 and key not in rooms:
+                    candidates.append((key, eid, shown or n))
+        found: dict[str, str] = {}
+        padded = f" {norm} "
+        for key, eid, shown in sorted(candidates, key=lambda c: -len(c[0])):
+            if f" {key} " in padded:
+                found[eid] = shown
+                padded = padded.replace(f" {key} ", " ")
+        return found, (padded.strip() if found else text)
+
     def _area_by_name(self, name: str):
         """The area called ``name`` (or with it as an alias), or None."""
         needle = _s(name).strip().lower()
@@ -345,8 +390,17 @@ class LightToolsMixin:
         exposed_only: bool = True,
         device_id: str | None = None,
         except_areas: list[str] | None = None,
+        except_entities: dict[str, str] | None = None,
+        named_text: str = "",
     ) -> str:
         """Turn devices in an area on/off/toggle via a single service call.
+
+        ``named_text`` is what the user said before any "except": when its
+        words name some of the room's devices ("the bed lights"), only those
+        are switched (device_words).
+
+        ``except_entities`` (entity_id: name) are devices the user left out
+        by name.
 
         Area resolution:
         - Explicit area name → that area only.
@@ -440,7 +494,7 @@ class LightToolsMixin:
                     area_id = dev.area_id
             if not sweep_all and area_id != target_area.id:
                 continue
-            if area_id in skip_ids:
+            if area_id in skip_ids or eid in (except_entities or {}):
                 continue
             if exposed_only and not self._is_exposed(eid):
                 continue
@@ -451,6 +505,20 @@ class LightToolsMixin:
             ids.append(eid)
 
         scope_label = "all areas" if sweep_all else target_area.name
+        if target_area is not None and named_text and ids:
+            narrowed = self._lights_named_in(sorted(ids), named_text, target_area)
+            if len(narrowed) < len(ids):
+                _LOGGER.info(
+                    "set_area_state: %r names %s, not all of %s",
+                    named_text[:80], narrowed, target_area.name,
+                )
+                ids = narrowed
+                scope_label = ", ".join(
+                    _s(self._hass.states.get(e).attributes.get("friendly_name"))
+                    if self._hass.states.get(e) else e
+                    for e in ids
+                )
+        skip_names += sorted(set((except_entities or {}).values()))
         if skip_names:
             scope_label += " except " + ", ".join(skip_names)
         if not ids:
@@ -481,6 +549,28 @@ class LightToolsMixin:
             f"{preview}{more}{kept}"
         )
 
+    def _lights_named_in(self, ids: list[str], message: str, area) -> list[str]:
+        """The devices among ``ids`` that the user's words name (see
+        device_words), or ``ids`` when they name none or all of them.
+
+        Names, entity names and aliases count, so "left" finds the lamp with
+        the alias "bed left", and "the bed lights" both bed lamps but not the
+        third light in the room. The room's own names do not count."""
+        ent_reg = er.async_get(self._hass)
+        names: dict[str, list[str]] = {}
+        for eid in ids:
+            entry = ent_reg.async_get(eid)
+            st = self._hass.states.get(eid)
+            names[eid] = [
+                _s(st.attributes.get("friendly_name")) if st else "",
+                _s(entry.name) if entry else "",
+                _s(entry.original_name) if entry else "",
+                *((_s(a) for a in (entry.aliases or ()) if a) if entry else ()),
+            ]
+        room = [_s(area.name), *(_s(a) for a in (getattr(area, "aliases", None) or ()))]
+        picked = _named_in(names, message, room)
+        return picked or ids
+
     async def _set_brightness(
         self,
         command: str,
@@ -491,6 +581,7 @@ class LightToolsMixin:
         device_id: str | None = None,
         allow_sweep: bool = False,
         color: str | None = None,
+        user_message: str = "",
     ) -> str:
         """Relative or absolute brightness, and colour, for lights in an area or one lamp.
 
@@ -637,6 +728,22 @@ class LightToolsMixin:
             if not ids:
                 scope = "exposed " if exposed_only else ""
                 return f"No {scope}lights in {scope_label}."
+            # "That left to 40%" ("bed left" misheard) came with no name, and
+            # the whole bedroom was set (2026-11-28). When the user's words
+            # name some of the room's lights, only those are meant.
+            if target_area is not None and not allow_sweep:
+                narrowed = self._lights_named_in(ids, user_message, target_area)
+                if narrowed != ids:
+                    _LOGGER.info(
+                        "set_brightness: %r names %s, not all of %s",
+                        user_message[:80], narrowed, target_area.name,
+                    )
+                    ids = narrowed
+                    scope_label = ", ".join(
+                        _s(hass.states.get(e).attributes.get("friendly_name"))
+                        if hass.states.get(e) else e
+                        for e in ids
+                    )
 
         # Read current brightness, compute the target, group by value so
         # lights sharing a target take one service call.

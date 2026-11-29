@@ -181,10 +181,10 @@ Pass counts alone hide *how* a model fails, so these notes separate honest misse
 
 ### Control center
 
-Administrators get an **AI Plugin** entry in the sidebar.
+Every user gets an **AI Plugin** entry in the sidebar. Administrators see all of it. Other users see the Core page (the model link, the counters and the live feed, where they can delete entries) and the Memory page with only their own saved facts, scheduled items and diary notes, which they can edit, add to or delete. An entry is theirs when it is filed under their login or the person linked to it; facts and notes of unrecognised voices and of conversations with several people stay with the administrators. They do not get the server address, error texts, *Check now*, *Reload plugin*, the feature list, the settings or anyone else's entries, and the server refuses them those commands too.
 
 - **Model link**: whether the model server answers and how fast. *Check now* asks again, *Reload plugin* reloads the integration. On Ollama it also shows the model's size, how much of it is on the GPU, its context and when it unloads.
-- **Live feed**: the last 50 turns with the satellite, the reply time, the tools used and any safeguard that changed the reply. Turns an automation's sentence trigger answered show up as *automation*. The feed lives in memory and starts empty after a restart.
+- **Live feed**: the last 50 turns with the satellite, the reply time, the tools used and any safeguard that changed the reply. Turns an automation's sentence trigger answered show up as *automation*. The last 20 turns are kept in Home Assistant's storage (`.storage/ai_plugin_activity.<entry>`), so the feed still shows them after a restart; the counters start again. The × on an entry deletes it from the feed and from that stored copy.
 - **Settings**: every option of the options form, on tabs. Saving reloads the integration, as the options form does. API keys, search keys and MCP tokens are never sent to the page; it shows only whether one is stored. Leave the field empty to keep it, type to replace it, or press *Clear* to remove it.
 - **Voices**: enroll or delete a person's voice for [voice recognition](#voice-recognition).
 - **Memory**: saved facts per person (add, edit, forget), diary notes (edit, delete) and alarms, reminders and scheduled actions (cancel).
@@ -232,6 +232,7 @@ The assistant can tell who is speaking on a voice turn, so each person has their
 - The first time it is switched on, it downloads the voice model once (about 13 MB, NVIDIA TitaNet-small, Apache-2.0, from this repository's [`voice_model/`](voice_model/) folder) and checks it against pinned SHA-256 digests.
 - This integration's Assist pipelines are switched to a speech-to-text pass-through. It hands the audio to your speech-to-text engine unchanged and keeps a copy in memory for 30 seconds. Turning the feature off switches the pipelines back.
 - The fingerprint is computed while you are still speaking, so it adds no delay. It is used on turns that reach the AI and by [Find my phone](#find-my-phone). Home Assistant's own commands and the plugin's other shortcuts don't need it.
+- A turn from the app signed in as someone's own account belongs to that person, and the voice is not checked. A shared login that no person is linked to, such as a wall tablet signed in as "Tablet", names no one, so a spoken turn there is recognised by voice like one from a satellite. Typed messages on it stay as before.
 - Only voice fingerprints are stored, never audio.
 
 **When it names someone.** A person is named only when their score clears **Minimum match score** (default `0.35`) and beats the next person by **Minimum lead** (default `0.10`). It compares against samples recorded on the same kind of microphone first, because a bathroom satellite sounds very different from a ReSpeaker. A voice that matches no one closely enough is treated as unknown: it can still use the shared memory but cannot save to it, and the assistant says it could not tell who is speaking this time.

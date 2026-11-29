@@ -39,6 +39,10 @@ from .logic import (
     memory_owner,
     merge_servers,
     edit_facts,
+    for_non_admin,
+    owns_fact_key,
+    owns_job,
+    owns_note,
     preset_server,
     valid_memory_key,
 )
@@ -290,7 +294,6 @@ async def async_model_health(hass: HomeAssistant, entry, refresh: bool = False) 
 
 
 @websocket_api.websocket_command({vol.Required("type"): "ai_plugin/entries"})
-@websocket_api.require_admin
 @callback
 def ws_entries(hass, connection, msg):  # noqa: D103
     loaded = hass.data.get(DOMAIN, {})
@@ -310,12 +313,15 @@ def ws_entries(hass, connection, msg):  # noqa: D103
     vol.Optional("refresh"): bool,
     **_ENTRY,
 })
-@websocket_api.require_admin
 @websocket_api.async_response
-async def ws_status(hass, connection, msg):  # noqa: D103
+async def ws_status(hass, connection, msg):
+    """The status page. Open to every user; one who is not an admin gets it
+    without the server address and error texts, which can name hosts, and
+    cannot make the model server be asked again."""
     entry, data = _need_entry(hass, connection, msg)
     if entry is None:
         return
+    admin = bool(getattr(connection.user, "is_admin", False))
     from homeassistant.loader import async_get_integration  # noqa: PLC0415
 
     from ..const import features_off  # noqa: PLC0415
@@ -333,13 +339,13 @@ async def ws_status(hass, connection, msg):  # noqa: D103
     diary = data.get("diary")
     scheduler = data.get("scheduler")
     url = str(entry.options.get(CONF_BASE_URL, ""))
-    connection.send_result(msg["id"], {
+    result = {
         "entry_id": entry.entry_id,
         "title": entry.title,
         "version": str(integration.version or ""),
         "model": entry.options.get(CONF_MODEL),
         "server": urlparse(url).netloc or url,
-        "health": await async_model_health(hass, entry, bool(msg.get("refresh"))),
+        "health": await async_model_health(hass, entry, admin and bool(msg.get("refresh"))),
         "offline_fallback": entry.options.get(CONF_OFFLINE_FALLBACK, DEFAULT_OFFLINE_FALLBACK),
         "offline_for_s": max(0, round(down_until - time.monotonic())),
         "features_off": sorted(features_off(entry.options)),
@@ -359,7 +365,11 @@ async def ws_status(hass, connection, msg):  # noqa: D103
         "diary_notes": len(diary.entries()) if diary is not None else 0,
         "scheduled": len(scheduler.jobs()) if scheduler is not None else 0,
         "activity": act,
-    })
+        "admin": admin,
+    }
+    if not admin:
+        result = for_non_admin(result)
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({
@@ -658,6 +668,16 @@ def _persons(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
     }
 
 
+def _who(connection) -> tuple[bool, str | None]:
+    """(is admin, login id) of the user sending a command."""
+    user = getattr(connection, "user", None)
+    return bool(getattr(user, "is_admin", False)), getattr(user, "id", None)
+
+
+def _refuse(connection, msg) -> None:
+    connection.send_error(msg["id"], "unauthorized", "That entry belongs to someone else.")
+
+
 def _memory_owners(persons, users, existing: list[str]) -> list[dict[str, str]]:
     """Whose memory a fact can be added to: every person (by their login,
     as voice turns save it), plus files that already exist."""
@@ -671,25 +691,34 @@ def _memory_owners(persons, users, existing: list[str]) -> list[dict[str, str]]:
 
 
 @websocket_api.websocket_command({vol.Required("type"): "ai_plugin/memory", **_ENTRY})
-@websocket_api.require_admin
 @websocket_api.async_response
-async def ws_memory(hass, connection, msg):  # noqa: D103
+async def ws_memory(hass, connection, msg):
+    """Saved facts, scheduled items and diary notes. An admin gets everyone's;
+    any other user gets their own only (logic.owns_*)."""
     entry, data = _need_entry(hass, connection, msg)
     if entry is None:
         return
+    admin, uid = _who(connection)
     files = await hass.async_add_executor_job(_memory_files, hass.config.config_dir)
     persons, users = _persons(hass), await _users(hass)
     diary = data.get("diary")
     notes = sorted(diary.entries() if diary is not None else [], key=lambda e: e.get("time", ""), reverse=True)
     scheduler = data.get("scheduler")
     jobs = sorted(scheduler.jobs() if scheduler is not None else [], key=lambda j: j.due)
+    owners = _memory_owners(persons, users, [k for k, _f in files])
+    if not admin:
+        files = [(k, f) for k, f in files if owns_fact_key(k, uid, persons)]
+        owners = [o for o in owners if owns_fact_key(o["key"], uid, persons)]
+        notes = [n for n in notes if owns_note(n, uid, persons)]
+        jobs = [j for j in jobs if owns_job(j, uid, persons)]
     connection.send_result(msg["id"], {
+        "admin": admin,
         "memory_on": data.get("memory") is not None,
         "facts": [
             {"key": key, "owner": memory_owner(key, persons, users), "facts": facts}
             for key, facts in files
         ],
-        "owners": _memory_owners(persons, users, [k for k, _f in files]),
+        "owners": owners,
         "diary": [
             {
                 "id": n.get("id"),
@@ -733,9 +762,12 @@ def _change_fact(config_dir: str, key: str, index, expected, new) -> bool:
     vol.Required("index"): int,
     vol.Required("fact"): str,
 })
-@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_memory_forget(hass, connection, msg):  # noqa: D103
+    admin, uid = _who(connection)
+    if not admin and not owns_fact_key(msg["key"], uid, _persons(hass)):
+        _refuse(connection, msg)
+        return
     ok = await hass.async_add_executor_job(
         _change_fact, hass.config.config_dir, msg["key"], msg["index"], msg["fact"], None
     )
@@ -749,10 +781,13 @@ async def ws_memory_forget(hass, connection, msg):  # noqa: D103
     vol.Optional("fact"): str,
     vol.Required("new"): str,
 })
-@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_memory_edit(hass, connection, msg):  # noqa: D103
     """Replace one fact (index + the fact as shown) or add one (no index)."""
+    admin, uid = _who(connection)
+    if not admin and not owns_fact_key(msg["key"], uid, _persons(hass)):
+        _refuse(connection, msg)
+        return
     ok = await hass.async_add_executor_job(
         _change_fact, hass.config.config_dir, msg["key"], msg.get("index"),
         msg.get("fact"), msg["new"],
@@ -760,16 +795,27 @@ async def ws_memory_edit(hass, connection, msg):  # noqa: D103
     connection.send_result(msg["id"], {"saved": ok})
 
 
+def _may_change_note(hass, connection, data, note_id: str) -> bool:
+    admin, uid = _who(connection)
+    if admin:
+        return True
+    diary = data.get("diary")
+    note = next((n for n in (diary.entries() if diary else []) if n.get("id") == note_id), None)
+    return note is not None and owns_note(note, uid, _persons(hass))
+
+
 @websocket_api.websocket_command({
     vol.Required("type"): "ai_plugin/diary/delete",
     vol.Required("note"): str,
     **_ENTRY,
 })
-@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_diary_delete(hass, connection, msg):  # noqa: D103
     entry, data = _need_entry(hass, connection, msg)
     if entry is None:
+        return
+    if not _may_change_note(hass, connection, data, msg["note"]):
+        _refuse(connection, msg)
         return
     connection.send_result(msg["id"], {"deleted": await data["diary"].async_delete(msg["note"])})
 
@@ -781,14 +827,33 @@ async def ws_diary_delete(hass, connection, msg):  # noqa: D103
     vol.Optional("expected"): str,
     **_ENTRY,
 })
-@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_diary_edit(hass, connection, msg):  # noqa: D103
     entry, data = _need_entry(hass, connection, msg)
     if entry is None:
         return
+    if not _may_change_note(hass, connection, data, msg["note"]):
+        _refuse(connection, msg)
+        return
     ok = await data["diary"].async_edit(msg["note"], msg["text"], msg.get("expected"))
     connection.send_result(msg["id"], {"saved": ok})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "ai_plugin/activity/delete",
+    vol.Required("turn"): str,
+    **_ENTRY,
+})
+@websocket_api.async_response
+async def ws_activity_delete(hass, connection, msg):
+    """Open to every user who can see the feed, so anyone can take their
+    own question out of it."""
+    entry, data = _need_entry(hass, connection, msg)
+    if entry is None:
+        return
+    activity = data.get("activity")
+    deleted = activity.delete(msg["turn"]) if activity is not None else False
+    connection.send_result(msg["id"], {"deleted": deleted})
 
 
 @websocket_api.websocket_command({
@@ -796,7 +861,6 @@ async def ws_diary_edit(hass, connection, msg):  # noqa: D103
     vol.Required("job"): str,
     **_ENTRY,
 })
-@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_schedule_cancel(hass, connection, msg):  # noqa: D103
     entry, data = _need_entry(hass, connection, msg)
@@ -804,6 +868,10 @@ async def ws_schedule_cancel(hass, connection, msg):  # noqa: D103
         return
     scheduler = data["scheduler"]
     jobs = [j for j in scheduler.jobs() if j.id == msg["job"]]
+    admin, uid = _who(connection)
+    if not admin and not all(owns_job(j, uid, _persons(hass)) for j in jobs):
+        _refuse(connection, msg)
+        return
     if jobs:
         await scheduler.async_cancel(jobs)
     connection.send_result(msg["id"], {"deleted": bool(jobs)})
@@ -827,6 +895,7 @@ _COMMANDS = (
     ws_mcp, ws_mcp_preset, ws_mcp_save,
     ws_voice, ws_voice_enroll, ws_voice_delete,
     ws_memory, ws_memory_forget, ws_memory_edit, ws_diary_edit, ws_diary_delete, ws_schedule_cancel,
+    ws_activity_delete,
 )
 
 

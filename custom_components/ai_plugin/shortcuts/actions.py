@@ -12,6 +12,7 @@ import re
 
 from homeassistant.core import Context, HomeAssistant
 
+from ..device_words import COMMON_WORDS, has_phrase, named_in, without_phrases, words
 from ..i18n import L
 from . import registry
 from .registry import _caller_area_id, _entry_area_id, dr, er
@@ -96,7 +97,59 @@ def _resolve_named_entity(
         if winner is not None and (allowed is None or winner in allowed):
             return winner
         return None  # ambiguous, or only a fragment → fall through to the LLM
-    return None
+    return _named_by_words_in_room(hass, needle, caller, domains)
+
+
+def _named_by_words_in_room(
+    hass: HomeAssistant, name: str, caller: str | None, domains: tuple[str, ...]
+) -> str | None:
+    """The one device in the caller's room (or a room the name mentions)
+    that the rest of a mangled name points to, else None.
+
+    "Switch off the left one" (for "bed left") matched no name, and the model
+    then switched off the room's main light (2026-11-28). "left" is a word of
+    only one lamp's alias there. One device must score highest, or the model
+    decides."""
+    from homeassistant.helpers import area_registry as ar  # noqa: PLC0415
+
+    area_id, room_words = caller, []
+    for area in ar.async_get(hass).async_list_areas():
+        labels = [area.name, *(getattr(area, "aliases", None) or ())]
+        if any(isinstance(lb, str) and has_phrase(name, lb) for lb in labels):
+            area_id = area.id
+            room_words = [lb for lb in labels if isinstance(lb, str)]
+            break
+    if not area_id:
+        return None
+    if not room_words:
+        area = ar.async_get(hass).async_get_area(area_id)
+        if area is not None:
+            room_words = [area.name, *(getattr(area, "aliases", None) or ())]
+    ent_reg = er.async_get(hass)
+    dev_reg = dr.async_get(hass)
+    names: dict[str, list] = {}
+    for eid, entry in ent_reg.entities.items():
+        if eid.split(".", 1)[0] not in domains or not registry.is_exposed(hass, eid):
+            continue
+        if _entry_area_id(hass, entry, dev_reg) != area_id:
+            continue
+        st = hass.states.get(eid)
+        names[eid] = [
+            entry.name, entry.original_name, *(entry.aliases or ()),
+            st.attributes.get("friendly_name") if st else None,
+        ]
+    rooms = [r for r in room_words if isinstance(r, str)]
+    picked = named_in(names, name, rooms)
+    if len(picked) != 1:
+        return None
+    # Every word left must be the device's: "the coffee machine" is not the
+    # "Coffee corner light", and stays with the model.
+    left = words(without_phrases(name, rooms)) - COMMON_WORDS
+    own: set[str] = set()
+    for label in names[picked[0]]:
+        if isinstance(label, str) and label:
+            own |= words(label)
+    return picked[0] if left <= own else None
 
 def _match_action_intent(
     msg: str, lang: str, *, on_off_only: bool = False

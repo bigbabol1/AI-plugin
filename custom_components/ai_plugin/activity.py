@@ -1,14 +1,16 @@
 """What the assistant did recently, for the sidebar panel.
 
-Kept in memory only: the last turns and a few counters since the entry was
-set up. Nothing is written to disk, and a restart or reload starts it empty.
-The panel that shows it is admin-only.
+The last turns and a few counters since the entry was set up. The counters
+start again at every restart or reload; the last ``KEEP_ON_DISK`` turns are
+kept in Home Assistant's storage, so the live feed still shows them after a
+restart. The panel that shows it is admin-only.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+import uuid
 from collections import Counter, OrderedDict, deque
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -17,6 +19,15 @@ from typing import Any
 _LOGGER = logging.getLogger(__name__)
 
 MAX_TURNS = 50
+# Turns the live feed keeps across a restart.
+KEEP_ON_DISK = 20
+_STORAGE_VERSION = 1
+# Every field a stored turn must have to be shown again.
+_TURN_FIELDS = ("time", "text", "reply", "seconds", "device", "kind", "tools", "safeguards")
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex[:12]
 _MAX_TEXT = 400
 _MAX_CONVERSATIONS = 50
 # The agent id Home Assistant's voice pipeline gives a reply that came from an
@@ -46,6 +57,8 @@ class ActivityLog:
         self._devices: OrderedDict[str, str | None] = OrderedDict()
         # Called with each recorded turn: the plugin's own sensors.
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
+        # Called after a turn was deleted from the feed: the stored copy.
+        self._on_delete: list[Callable[[], None]] = []
 
     def add_listener(self, listener: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
         """Call ``listener(turn)`` after every recorded turn; returns the undo."""
@@ -86,6 +99,7 @@ class ActivityLog:
             while len(self._devices) > _MAX_CONVERSATIONS:
                 self._devices.popitem(last=False)
         turn = {
+            "id": _new_id(),
             "time": datetime.now(timezone.utc).isoformat(),
             "text": _clip(text),
             "reply": _clip(reply),
@@ -101,6 +115,32 @@ class ActivityLog:
                 listener(turn)
             except Exception:  # noqa: BLE001 — a sensor never fails a turn
                 _LOGGER.debug("AI Plugin: activity listener failed", exc_info=True)
+
+    def restore(self, turns: list[Any]) -> None:
+        """Put stored turns, newest first, back into the feed. They are not
+        counted again and the sensors are not told: they are history."""
+        for turn in turns[:KEEP_ON_DISK]:
+            if isinstance(turn, dict) and all(k in turn for k in _TURN_FIELDS):
+                kept = {k: turn[k] for k in _TURN_FIELDS}
+                kept["id"] = str(turn.get("id") or _new_id())
+                self.turns.append(kept)
+
+    def delete(self, turn_id: str) -> bool:
+        """Take one turn out of the feed, and out of the stored copy. The
+        counters stay: they count what happened, not what is shown."""
+        for turn in self.turns:
+            if turn.get("id") == turn_id:
+                self.turns.remove(turn)
+                for listener in list(self._on_delete):
+                    try:
+                        listener()
+                    except Exception:  # noqa: BLE001
+                        _LOGGER.debug("AI Plugin: activity delete listener failed", exc_info=True)
+                return True
+        return False
+
+    def to_store(self) -> dict[str, Any]:
+        return {"turns": list(self.turns)[:KEEP_ON_DISK]}
 
     def knows(self, conversation_id: str) -> bool:
         return conversation_id in self._devices
@@ -198,3 +238,31 @@ def async_watch_sentence_triggers(
     except ImportError:
         return lambda: None
     return async_subscribe_chat_logs(hass, SentenceTriggerWatch(activity, owns))
+
+
+async def async_keep_activity(hass, entry_id: str, activity: ActivityLog) -> Callable[[], None]:
+    """Load the stored turns into ``activity`` and store the last ones after
+    every new turn. Returns the undo."""
+    from homeassistant.helpers.storage import Store  # noqa: PLC0415
+
+    store = Store(hass, _STORAGE_VERSION, f"ai_plugin_activity.{entry_id}")
+    try:
+        data = await store.async_load()
+    except Exception:  # noqa: BLE001 — an unreadable file only empties the feed
+        _LOGGER.warning("AI Plugin: stored activity not readable", exc_info=True)
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("turns"), list):
+        activity.restore(data["turns"])
+
+    def _save(_turn: dict[str, Any] | None = None) -> None:
+        hass.async_create_task(store.async_save(activity.to_store()))
+
+    undo_turns = activity.add_listener(_save)
+    activity._on_delete.append(_save)
+
+    def _undo() -> None:
+        undo_turns()
+        if _save in activity._on_delete:
+            activity._on_delete.remove(_save)
+
+    return _undo

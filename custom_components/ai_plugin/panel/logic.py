@@ -215,3 +215,59 @@ def edit_facts(
     else:
         out[index] = new
     return out
+
+
+def for_non_admin(status: dict[str, Any]) -> dict[str, Any]:
+    """The status page for a user who is not an admin: no server address and
+    no error texts (they can name hosts and paths)."""
+    out = dict(status)
+    out.pop("server", None)
+    health = dict(out.get("health") or {})
+    health.pop("error", None)
+    out["health"] = health
+    activity = dict(out.get("activity") or {})
+    activity["last_error"] = None
+    out["activity"] = activity
+    voice = dict(out.get("voice") or {})
+    voice["error"] = None
+    out["voice"] = voice
+    return out
+
+
+# ── what a user who is not an admin may change ───────────────────────────────
+#
+# Facts are filed under the login of the speaker (or person_<slug> for a
+# person recognised by voice who has no login), diary notes under the person
+# entity, and scheduled items under the person and the login. A user owns the
+# ones filed under their login or under a person linked to that login. Notes
+# and facts that belong to nobody ("Unrecognised voices", conversations with
+# several people) stay with the admins.
+
+
+def own_persons(user_id: str | None, persons: dict[str, dict[str, Any]]) -> set[str]:
+    """The person entities linked to this login."""
+    if not user_id:
+        return set()
+    return {pid for pid, info in persons.items() if info.get("user_id") == user_id}
+
+
+def owns_fact_key(key: str, user_id: str | None, persons: dict[str, dict[str, Any]]) -> bool:
+    if not user_id or not valid_memory_key(key):
+        return False
+    if key == user_id:
+        return True
+    return any(key == "person_" + pid.split(".", 1)[-1] for pid in own_persons(user_id, persons))
+
+
+def owns_note(note: dict[str, Any], user_id: str | None, persons: dict[str, dict[str, Any]]) -> bool:
+    owner = note.get("owner")
+    return bool(owner) and owner in own_persons(user_id, persons)
+
+
+def owns_job(job: Any, user_id: str | None, persons: dict[str, dict[str, Any]]) -> bool:
+    if not user_id:
+        return False
+    if getattr(job, "user_id", None) == user_id:
+        return True
+    person = getattr(job, "person_id", None)
+    return bool(person) and person in own_persons(user_id, persons)

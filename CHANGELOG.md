@@ -4,6 +4,57 @@ All notable changes to AI Plugin are documented in this file.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## v1.4.1
+
+### Heads-up when updating
+
+- **Every Home Assistant user now gets the AI Plugin page in the sidebar**, not only
+  administrators. Others see a reduced page: the model link, the counters and the live
+  feed, and only their own saved facts, scheduled items and diary notes. Settings, the
+  server address, error texts, *Check now*, *Reload plugin* and other people's entries
+  stay with administrators, and the server refuses those commands to everyone else. To
+  hide the page from everyone, switch off *Show AI Plugin in the sidebar* under
+  Configure → Advanced.
+- **The live feed is kept across restarts.** The last 20 turns are stored in
+  `.storage/ai_plugin_activity.<entry>`. The counters still start again at zero.
+
+### Added
+
+- **"What did you just say?" after an announcement.** An automation that speaks
+  ("Laundry is done." through `tts.speak`, `assist_satellite.announce`, a `tts` media link
+  or a Music Assistant announcement) sounds like the assistant but never passed through
+  it, so the model answered that it had said nothing. Now the last announcement is quoted
+  with its time, as long as it came after the assistant's last reply on that satellite
+  and within the last 10 minutes. Seven languages.
+- **Answering "which one?" with just the name.** When a command named a device nothing
+  matched ("Turn off backlight." for "bed right") and the next short answer names one
+  ("Bed right."), the answer finishes the first command within 60 seconds instead of
+  being a message of its own. Yes, no, okay, a new command or "never mind" are left
+  alone.
+- **Control center for every user**, with their own entries editable (see Heads-up). An
+  entry is someone's own when it is filed under their login or the person linked to it.
+- **Delete a single entry from the live feed** with the × on it.
+- **Voice recognition on shared logins.** A spoken turn from a login that no person is
+  linked to, such as a wall tablet signed in as "Tablet", is now recognised by voice like
+  a satellite turn. Typed messages there, and every turn on a person's own login, are
+  unchanged. An unrecognised voice on such a login can no longer save facts, as on a
+  satellite.
+
+### Fixed
+
+- **"Turn off bed right" switched off every light in the bedroom.** When a room command
+  also names lamps ("the bed lights", "that left one"), brightness and on/off now change
+  only the lamps whose names or aliases the words point to. "The lights in the bedroom"
+  still means all of them. A lamp name that matches nothing exactly ("left" for
+  *Bed Left*) is found by its words when exactly one lamp in the room has every one of
+  them; otherwise the model decides, as before.
+- **An area alias such as "bed room" swallowed the word "bed"** in "the bed lights", so
+  the whole room was switched. Room names are now taken out of a sentence only as whole
+  phrases.
+- **"Switch on all lights except the entrance light" switched the entrance light on**
+  when another area had "entrance" as an alias. A device named after "except" is now
+  left out of the sweep, wherever it is.
+
 ## v1.4.0 — the control center
 
 ### Heads-up when updating

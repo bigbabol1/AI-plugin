@@ -6,7 +6,7 @@ import re
 import voluptuous as vol
 
 # Placeholders allowed in templates. Engine substitutes these via str.format.
-ALLOWED_PLACEHOLDERS = {"label", "val", "unit", "time", "area", "name", "place"}
+ALLOWED_PLACEHOLDERS = {"label", "val", "unit", "time", "area", "name", "place", "text"}
 
 
 class LocalizationError(Exception):

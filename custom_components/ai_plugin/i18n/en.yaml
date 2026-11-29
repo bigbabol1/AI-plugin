@@ -20,6 +20,8 @@ labels:
 templates:
   # The reply to leaving.
   farewell: "See you later."
+  # Quoting the announcement someone just heard. {text} is the sentence.
+  what_was_said: "That was an announcement at {time}: \"{text}\""
   play_station: "Play the radio station {name}."
   attr_state:        "The {label} is {val}{unit}."
   attr_pct:          "The {label} is {val}%."
@@ -101,6 +103,13 @@ patterns:
   leaving:
     - '^(?:(?:ok(?:ay)?|so|well|right|alright)\s+)?(?:i[\x27’]?m|i\s+am)\s+(?:leaving|off|heading\s+out|heading\s+off|going\s+out|out\s+of\s+here|out)(?:\s+(?:now|then))?$'
     - '^(?:(?:ok(?:ay)?|so|well|right|alright)\s+)?i(?:[\x27’]ve|\s+have)?\s+(?:got\s+to|gotta|have\s+to)\s+go(?:\s+now)?$'
+  # Asking what was just said: answered from the last announcement when
+  # one came after the assistant's last reply. The whole message.
+  what_was_said:
+    - '^(?:(?:sorry|pardon|excuse\s+me|hey|so|um|uh)\s+)*what\s+did\s+you\s+(?:just\s+)?say(?:\s+(?:just\s+)?(?:now|then|there))?$'
+    - '^(?:(?:sorry|pardon|excuse\s+me|hey|so|um|uh)\s+)*what\s+was\s+that(?:\s+(?:just\s+now|announcement|again|you\s+(?:just\s+)?said))?$'
+    - '^(?:(?:sorry|pardon|excuse\s+me|hey|so|um|uh)\s+)*what\s+was\s+(?:just\s+)?(?:said|announced)(?:\s+just\s+now)?$'
+    - '^(?:(?:sorry|pardon|hey)\s+)*(?:(?:can|could)\s+you\s+)?(?:please\s+)?(?:repeat\s+that|say\s+that\s+again)(?:\s+please)?$'
   # Forgetting the conversation diary, not a saved fact.
   diary_forget:
     - '\bforget\s+(?:all\s+)?(?:of\s+)?(?:our|my|the|these)\s+(?:earlier\s+|old\s+|previous\s+)?(?:conversations?|chats?|talks?)\b'

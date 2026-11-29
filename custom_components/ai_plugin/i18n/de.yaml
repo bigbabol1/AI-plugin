@@ -20,6 +20,8 @@ labels:
 templates:
   # The reply to leaving.
   farewell: "Bis später."
+  # Quoting the announcement someone just heard. {text} is the sentence.
+  what_was_said: "Das war eine Durchsage um {time}: „{text}“"
   play_station: "Spiel den Radiosender {name}."
   attr_state:        "Die {label} ist {val}{unit}."
   attr_pct:          "Die {label} liegt bei {val}%."
@@ -102,6 +104,15 @@ patterns:
     - '^(?:(?:so|okay|ok|also)\s+)?ich\s+(?:gehe|geh|bin|mach\s+mich)\s+(?:(?:jetzt|dann|mal|nun)\s+)*(?:los|weg|raus|auf\s+den\s+weg)$'
     - '^(?:(?:so|okay|ok|also)\s+)?ich\s+(?:gehe|geh)(?:\s+(?:jetzt|dann|nun))+$'
     - '^(?:(?:so|okay|ok|also)\s+)?ich\s+(?:muss|muß)\s+(?:(?:jetzt|dann|mal|nun)\s+)*los$'
+  # Asking what was just said: answered from the last announcement when
+  # one came after the assistant's last reply. The whole message.
+  what_was_said:
+    - '^(?:(?:entschuldigung|sorry|hey|äh|ähm|wie)\s+)*was\s+hast\s+du\s+(?:(?:da|gerade|grade|eben|jetzt)\s+)*gesagt$'
+    - '^(?:(?:entschuldigung|sorry|hey|äh|ähm)\s+)*was\s+war\s+das(?:\s+(?:gerade|grade|eben|für\s+eine\s+durchsage))?$'
+    - '^(?:(?:entschuldigung|sorry|hey|äh|ähm)\s+)*was\s+wurde\s+(?:(?:da|gerade|grade|eben)\s+)*(?:gesagt|durchgesagt|angesagt)$'
+    - '^(?:(?:kannst|könntest)\s+du\s+)?(?:das\s+)?(?:bitte\s+)?(?:nochmal|noch\s+mal|noch\s+einmal)\s+(?:sagen|wiederholen)(?:\s+bitte)?$'
+    - '^(?:bitte\s+)?(?:wiederhol(?:e)?\s+das|sag\s+das\s+(?:nochmal|noch\s+mal|noch\s+einmal))(?:\s+bitte)?$'
+    - '^wie\s+bitte$'
   # Forgetting the conversation diary, not a saved fact.
   diary_forget:
     - '\bvergiss\s+(?:alle\s+)?(?:unsere|meine|die)\s+(?:früheren\s+|alten\s+|bisherigen\s+)?(?:gespräche|unterhaltungen|unterhaltung|chats?)\b'

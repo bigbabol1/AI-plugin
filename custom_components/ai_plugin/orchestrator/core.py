@@ -144,6 +144,7 @@ if TYPE_CHECKING:
 
 from .delta_gate import _DeltaGate
 from .heard_name import with_heard_name
+from .device_answer import as_device_request, searched_name
 from .station_answer import as_station_request
 from .grounding import (
     _TIMER_WRITE_TOOL_NAMES,
@@ -421,6 +422,7 @@ class Orchestrator(
 
     # Voice recognition manager (None when the entry has none).
     _voice_id = None
+    _announcements = None
     # device_id → person recognised on the turn being processed, and the
     # enrollment introduction to speak verbatim when the tool started one.
     _turn_speakers: dict | None = None
@@ -443,6 +445,7 @@ class Orchestrator(
         self._ha_local: HALocalToolRegistry | None = entry_data.get("ha_local")
         self._voice_id = entry_data.get("voice_id")
         self._scheduler = entry_data.get("scheduler")
+        self._announcements = entry_data.get("announcements")
         if self._scheduler is not None:
             self._scheduler.set_command_runner(self._run_scheduled_command)
 
@@ -758,6 +761,14 @@ class Orchestrator(
                 _LOGGER.info("AI Plugin: %r answers which station: %r", message[:80], station_request[:80])
                 message = station_request
 
+            # An answer to "Which device do you mean?" finishes the command
+            # that found nothing: "Turn off backlight." then "Bed right?" is
+            # "Turn off bed right." (2026-11-27).
+            device_request = self._as_device_answer(message, conversation_id, device_id, lang)
+            if device_request != message:
+                _LOGGER.info("AI Plugin: %r answers which device: %r", message[:80], device_request[:80])
+                message = device_request
+
             # 1. Add user turn to history.
             await self._context_mgr.add_turn(conversation_id, "user", message)
 
@@ -807,6 +818,22 @@ class Orchestrator(
             if farewell is not None:
                 await self._context_mgr.add_turn(conversation_id, "assistant", farewell)
                 return farewell
+
+            # "What did you just say?" after an automation spoke: the model
+            # never saw those words and answered "I haven't said anything yet"
+            # (2026-11-26). Quoted only when the announcement came after our
+            # own last reply on this satellite; otherwise the model answers
+            # from its history.
+            recall = None
+            if self._announcements is not None:
+                try:
+                    recall = self._announcements.answer(message, device_id, lang)
+                except Exception:  # noqa: BLE001
+                    _LOGGER.debug("AI Plugin: announcement recall failed", exc_info=True)
+            if recall is not None:
+                _LOGGER.info("AI Plugin: quoted the last announcement")
+                await self._context_mgr.add_turn(conversation_id, "assistant", recall)
+                return recall
 
             # 1b. Deterministic pre-LLM shortcut for "<attr> in <area>" questions.
             # Bypasses the tool loop entirely when we can answer from the
@@ -1576,6 +1603,7 @@ class Orchestrator(
             ] = time.monotonic()
 
         self._note_message_question(stored_reply, tool_msgs, conversation_id, device_id, lang)
+        self._note_device_question(message, tool_msgs, conversation_id, device_id)
 
         return stored_reply
 
@@ -1997,6 +2025,38 @@ class Orchestrator(
             self.__dict__.setdefault("_message_asked", {})[
                 device_id or conversation_id
             ] = (person, time.monotonic())
+
+    def _note_device_question(
+        self,
+        message: str,
+        tool_msgs: list[dict],
+        conversation_id: str,
+        device_id: str | None,
+    ) -> None:
+        """Remember a command whose device name found nothing."""
+        if not _is_action_command(message) or _any_actuator_call(tool_msgs):
+            return
+        name = searched_name(message, tool_msgs)
+        if name is not None:
+            self.__dict__.setdefault("_device_asked", {})[
+                device_id or conversation_id
+            ] = (message, name, time.monotonic())
+
+    def _as_device_answer(
+        self, message: str, conversation_id: str, device_id: str | None, lang: str
+    ) -> str:
+        """``message`` as the command it finishes, or unchanged."""
+        asked = self.__dict__.setdefault("_device_asked", {}).pop(
+            device_id or conversation_id, None
+        )
+        if asked is None or time.monotonic() - asked[2] > _BROADCAST_ANSWER_S:
+            return message
+        if _is_action_command(message):
+            return message
+        bare = (message or "").strip().rstrip(".!?").strip()
+        if any(rx.search(bare) for rx in L.pattern_list("broadcast_cancel", lang)):
+            return message
+        return as_device_request(message, asked[0], asked[1])
 
     async def _message_answer_turn(
         self,

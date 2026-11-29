@@ -14,7 +14,8 @@ from .const import (
     DEFAULT_MEMORY_ENABLED,
     DOMAIN,
 )
-from .activity import ActivityLog, async_watch_sentence_triggers
+from .activity import ActivityLog, async_keep_activity, async_watch_sentence_triggers
+from .announcements import AnnouncementLog, async_setup_announcement_log
 from .music_ducking import async_setup_listening_duck
 from .diary import DiaryManager
 from .scheduler import Scheduler
@@ -73,6 +74,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     diary = DiaryManager(hass, entry.entry_id)
     await diary.async_load()
 
+    # The live feed, with the last turns from before a restart.
+    activity = ActivityLog()
+    try:
+        entry.async_on_unload(await async_keep_activity(hass, entry.entry_id, activity))
+    except Exception:  # noqa: BLE001 — the feed then starts empty
+        _LOGGER.warning("AI Plugin: cannot keep the live feed", exc_info=True)
+
     # Store in hass.data so Orchestrator can retrieve it.
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
         "mcp": mcp,
@@ -81,7 +89,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "voice_id": voice_id,
         "scheduler": scheduler,
         "diary": diary,
-        "activity": ActivityLog(),
+        "activity": activity,
+        "announcements": AnnouncementLog(),
     }
     _watch_sentence_triggers(hass, entry)
 
@@ -99,6 +108,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Quieter music while any satellite listens.
     entry.async_on_unload(async_setup_listening_duck(hass))
+
+    # What automations said aloud, for "what did you just say?".
+    entry_data = hass.data[DOMAIN][entry.entry_id]
+    try:
+        entry.async_on_unload(
+            async_setup_announcement_log(
+                hass, entry_data["announcements"], entry_data["activity"]
+            )
+        )
+    except Exception:  # noqa: BLE001 — the assistant works without it
+        _LOGGER.warning("AI Plugin: cannot watch announcements", exc_info=True)
 
     # Reload the entry when options change so Orchestrator picks up new settings.
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))

@@ -282,6 +282,7 @@ button.btn.danger { background: rgba(255,83,112,.12); border-color: rgba(255,83,
 button.btn.sm { padding: 6px 10px; font-size: 11px; }
 button.x { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 4px 6px; border-radius: 6px; font-size: 16px; line-height: 1; }
 button.x:hover { color: var(--red); background: rgba(255,83,112,.1); }
+.turn .meta .turndel { margin-left: auto; font-size: 14px; padding: 0 6px; }
 
 .savebar {
   position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 20;
@@ -404,6 +405,17 @@ class AIPluginPanel extends HTMLElement {
     document.removeEventListener("visibilitychange", this._vis);
   }
 
+  // Users who are not admins see the Core tab without its controls, and the
+  // Memory tab with their own facts, scheduled items and diary notes. The
+  // server refuses them everything else, and other people's entries (api.py).
+  _isAdmin() {
+    return !!(this._hass && this._hass.user && this._hass.user.is_admin);
+  }
+
+  _tabs() {
+    return this._isAdmin() ? TABS : TABS.filter((t) => t.id === "core" || t.id === "memory");
+  }
+
   _savedTab() {
     try {
       const t = localStorage.getItem("ai_plugin_panel_tab");
@@ -440,6 +452,14 @@ class AIPluginPanel extends HTMLElement {
   }
 
   async _loadAll() {
+    if (!this._isAdmin()) {
+      if (!this._tabs().some((t) => t.id === this._tab)) this._tab = "core";
+      this._settings = {};
+      await this._loadStatus();
+      this._render();
+      this._loadTabData();
+      return;
+    }
     await Promise.all([this._loadStatus(), this._loadSettings()]);
     this._render();
     this._loadTabData();
@@ -513,7 +533,8 @@ class AIPluginPanel extends HTMLElement {
       <div id="savebar"></div>
       <div id="toast"></div>`;
     const root = this.shadowRoot;
-    root.addEventListener("click", (e) => this._onClick(e));
+    // A refused command (someone else's entry) shows as a message, not silence.
+    root.addEventListener("click", (e) => this._onClick(e).catch((err) => this._toast(err.message || String(err), true)));
     root.addEventListener("input", (e) => this._onInput(e));
     root.addEventListener("change", (e) => this._onInput(e, true));
   }
@@ -530,7 +551,7 @@ class AIPluginPanel extends HTMLElement {
 
   _renderNav() {
     const nav = this.shadowRoot.getElementById("nav");
-    nav.innerHTML = TABS.map((t) => {
+    nav.innerHTML = this._tabs().map((t) => {
       const dirty = this._tabDirty(t.id);
       return `<button data-tab="${t.id}" class="${this._tab === t.id ? "on" : ""}">${icon(t.icon, 16)}${t.label}${dirty ? '<span class="badge"></span>' : ""}</button>`;
     }).join("");
@@ -634,7 +655,8 @@ class AIPluginPanel extends HTMLElement {
           <div class="meta"><span>${esc(ago(t.time))}</span>${t.device_name ? `<span class="chip v">${esc(t.device_name)}</span>` : ""}
           <span>${esc(t.seconds)}s</span>${kind !== "answered" ? `<span class="chip ${kind === "error" ? "r" : kind === "offline" ? "a" : kind === "automation" ? "g" : "x"}">${esc(kind)}</span>` : ""}
           ${(t.tools || []).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}
-          ${(t.safeguards || []).map((x) => `<span class="chip a">⚠ ${esc(x)}</span>`).join("")}</div>
+          ${(t.safeguards || []).map((x) => `<span class="chip a">⚠ ${esc(x)}</span>`).join("")}
+          ${t.id ? `<button class="x turndel" title="Delete this entry" data-act="turndel" data-id="${esc(t.id)}">×</button>` : ""}</div>
           <div class="q">${esc(t.text)}</div>${t.reply ? `<div class="a">${esc(t.reply)}</div>` : ""}</div>`;
       })
       .join("");
@@ -656,12 +678,12 @@ class AIPluginPanel extends HTMLElement {
       <div class="card"><h2>Model link</h2>
         <div class="linkhead"><span class="dot ${cls}"></span><b>${esc(text)}</b>${h.reachable ? `<span class="small">${esc(h.ms)} ms</span>` : ""}
           <div class="hspace"></div>
-          <button class="btn ghost sm" data-act="recheck">Check now</button>
-          <button class="btn ghost sm" data-act="reload">Reload plugin</button></div>
+          ${this._isAdmin() ? `<button class="btn ghost sm" data-act="recheck">Check now</button>
+          <button class="btn ghost sm" data-act="reload">Reload plugin</button>` : ""}</div>
         <div class="big">${esc(s.model || "no model")}</div>
         <div class="linkgrid">
           <dl class="kv">
-            <dt>Server</dt><dd>${esc(s.server || "-")}</dd>
+            ${s.server ? `<dt>Server</dt><dd>${esc(s.server)}</dd>` : ""}
             ${h.reachable ? `<dt>Models</dt><dd>${esc(h.models)} on server${h.model_listed === false ? ' · <span style="color:var(--amber)">selected model not listed</span>' : ""}</dd>` : `<dt>Error</dt><dd style="color:var(--red)">${esc(h.error || "unreachable")}</dd>`}
             ${mem ? `<dt>In memory</dt><dd>${mem}</dd>` : ""}
             <dt>Running since</dt><dd>${esc(dateTime(a.started))}</dd>
@@ -690,11 +712,11 @@ class AIPluginPanel extends HTMLElement {
         </div>
         <div class="card"><h2>Safeguards</h2><div class="sub">Checks that changed a reply since the last start.</div>
           ${sgTotal ? `<div class="bars">${Object.entries(sg).map(([k, v]) => `<div class="bar amber"><em>${esc(k)}</em><div class="track"><div class="fill" style="width:${(v / smax) * 100}%"></div></div><span>${v}</span></div>`).join("")}</div>` : `<div class="empty">None fired</div>`}
-          <h2 style="margin-top:18px">Features</h2>
-          <div class="chips">${(s.features || []).map((f) => `<span class="chip ${featuresOff.has(f) ? "x" : "g"}">${featuresOff.has(f) ? "○" : "●"} ${esc(this._fieldLabel("tools", f))}</span>`).join("")}</div>
+          ${this._isAdmin() ? `<h2 style="margin-top:18px">Features</h2>
+          <div class="chips">${(s.features || []).map((f) => `<span class="chip ${featuresOff.has(f) ? "x" : "g"}">${featuresOff.has(f) ? "○" : "●"} ${esc(this._fieldLabel("tools", f))}</span>`).join("")}</div>` : ""}
         </div>
       </div>
-      <div class="card"><h2>Live feed</h2><div class="sub">The last ${a.turns ? a.turns.length : 0} turns, kept in memory only and cleared on restart. Updates every 5 seconds.</div>
+      <div class="card"><h2>Live feed</h2><div class="sub">The last ${a.turns ? a.turns.length : 0} turns; the newest 20 are kept across a restart. Updates every 5 seconds.</div>
         <div class="feed">${turns || `<div class="empty">Waiting for the first turn</div>`}</div></div>`;
   }
 
@@ -912,11 +934,11 @@ class AIPluginPanel extends HTMLElement {
       .map((j) => `<div class="item"><span class="chip ${j.kind === "alarm" ? "m" : j.kind === "command" ? "v" : ""}">${esc(j.kind)}</span><div class="grow"><div class="t">${esc(when(j.due))}${j.repeat ? ` · repeats ${esc(j.repeat)}` : ""}${j.device ? ` · ${esc(j.device)}` : ""}${j.person ? ` · ${esc(j.person)}` : ""}</div>${esc(j.text || "")}</div><button class="x" title="Cancel" data-act="jobdel" data-id="${esc(j.id)}">×</button></div>`)
       .join("");
     return `<div class="cols">${settings}
-      <div class="card"><h2>Saved facts</h2><div class="sub">What the assistant was asked to remember, per person.${m.memory_on ? "" : " Memory is off: these are kept and come back when it is on."}</div>
+      <div class="card"><h2>Saved facts</h2><div class="sub">${m.admin === false ? "What the assistant was asked to remember about you." : "What the assistant was asked to remember, per person."}${m.memory_on ? "" : " Memory is off: these are kept and come back when it is on."}</div>
         ${facts || `<div class="empty">Nothing saved</div>`}${add}</div>
-      <div class="card"><h2>Scheduled</h2><div class="sub">Alarms, reminders and commands for later.</div>
+      <div class="card"><h2>Scheduled</h2><div class="sub">${m.admin === false ? "Your alarms, reminders and commands for later." : "Alarms, reminders and commands for later."}</div>
         <div class="list">${jobs || `<div class="empty">Nothing scheduled</div>`}</div></div>
-      <div class="card wide"><h2>Diary</h2><div class="sub">Notes about earlier conversations, newest first.</div>
+      <div class="card wide"><h2>Diary</h2><div class="sub">${m.admin === false ? "Notes about your earlier conversations, newest first. Notes from conversations with several people stay with the admins." : "Notes about earlier conversations, newest first."}</div>
         <div class="list">${diary || `<div class="empty">No notes</div>`}</div></div>
     </div>`;
   }
@@ -1160,6 +1182,12 @@ class AIPluginPanel extends HTMLElement {
       if (!confirm("Delete this diary note?")) return;
       await this._ws("ai_plugin/diary/delete", { note: t.dataset.id });
       this._loadTabData();
+    } else if (act === "turndel") {
+      if (!confirm("Delete this entry from the live feed?")) return;
+      const r = await this._ws("ai_plugin/activity/delete", { turn: t.dataset.id });
+      this._toast(r.deleted ? "Deleted" : "Already gone", !r.deleted);
+      await this._loadStatus();
+      this._renderMain();
     } else if (act === "jobdel") {
       if (!confirm("Cancel this scheduled item?")) return;
       await this._ws("ai_plugin/schedule/cancel", { job: t.dataset.id });

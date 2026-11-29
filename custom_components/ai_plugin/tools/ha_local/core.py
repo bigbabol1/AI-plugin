@@ -196,6 +196,7 @@ class HALocalToolRegistry(
                     device_id=device_id,
                     allow_sweep=said_all_b,
                     color=colour_b,
+                    user_message=user_message or "",
                 )
 
             if name == "set_area_state":
@@ -211,8 +212,35 @@ class HALocalToolRegistry(
                     if x is not None and _s(x).strip()
                 ]
                 said = _EXCEPT_RE.search(user_message or "")
-                said_except = self._area_named_in_message(said.group(1)) if said else None
+                domain_arg = _s(arguments.get("domain")).strip().lower().strip(".")
+                # "... except the entrance light": a device the user named after
+                # "except" is left out by itself. Its name is taken out before a
+                # room is looked for, because a word of it can be a room's alias
+                # ("entrance" for the aisle): that room was left out instead and
+                # the entrance light, in the living room, went on (2026-11-23).
+                skip_devices, rest = self._devices_named_in(
+                    said.group(1) if said else "", domain_arg, exposed_only
+                )
+                said_except = self._area_named_in_message(rest) if said else None
                 before_except = (user_message or "")[: said.start()] if said else (user_message or "")
+                user_named_devices = bool(skip_devices)
+                kept_excepts = []
+                for e in excepts:
+                    room = self._area_by_name(e)
+                    if room is None:
+                        # The model put a device in except_area.
+                        named, _ = self._devices_named_in(e, domain_arg, exposed_only)
+                        if named:
+                            skip_devices.update(named)
+                            continue
+                    elif user_named_devices and not (
+                        said_except and (self._area_by_name(said_except) or room).id == room.id
+                    ):
+                        # A room the user did not name after "except" is the
+                        # model's reading of a device name: drop it.
+                        continue
+                    kept_excepts.append(e)
+                excepts = kept_excepts
                 if said_except:
                     if not any(e.lower() == said_except.lower() for e in excepts):
                         excepts.append(said_except)
@@ -253,7 +281,9 @@ class HALocalToolRegistry(
                 # domain-wide sweep — but small models often fall back
                 # to set_area_state when their first HassTurnOff attempt
                 # fails. Refuse and auto-recover with search_entities.
-                if _DEVICE_NOUN_RE.search(user_message or ""):
+                # A device named only after "except" is the one left out, not
+                # the target: "all switches off except the printer".
+                if _DEVICE_NOUN_RE.search(before_except):
                     _LOGGER.warning(
                         "AI Plugin: rejected set_area_state(area=%r, domain=%r) — "
                         "user message %r names a specific device. Auto-running "
@@ -341,6 +371,9 @@ class HALocalToolRegistry(
                     exposed_only=exposed_only,
                     device_id=device_id,
                     except_areas=excepts or None,
+                    except_entities=skip_devices or None,
+                    # "All lights" means all of them, whatever else is said.
+                    named_text="" if said_all else before_except,
                 )
             if name == "set_climate_mode":
                 return await self._set_climate_mode(

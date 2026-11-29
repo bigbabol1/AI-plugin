@@ -20,6 +20,8 @@ labels:
 templates:
   # The reply to leaving.
   farewell: "Hasta luego."
+  # Quoting the announcement someone just heard. {text} is the sentence.
+  what_was_said: "Era un aviso de las {time}: «{text}»"
   play_station: "Pon la emisora {name}."
   attr_state:        "La {label} es {val}{unit}."
   attr_pct:          "La {label} está al {val}%."
@@ -91,6 +93,12 @@ patterns:
   # The user saying they are leaving: a short goodbye, never a fact to keep.
   leaving:
     - '^(?:(?:bueno|vale|ok)\s+)?(?:ya\s+)?(?:me\s+voy|me\s+marcho|salgo|me\s+tengo\s+que\s+ir)(?:\s+(?:ya|ahora))?$'
+  # Asking what was just said: answered from the last announcement when
+  # one came after the assistant's last reply. The whole message.
+  what_was_said:
+    - '^(?:(?:perdón|perdona|oye)\s+)*(?:qué|que)\s+(?:dijiste|has\s+dicho|acabas\s+de\s+decir)$'
+    - '^(?:(?:perdón|perdona|oye)\s+)*(?:qué|que)\s+(?:fue|era)\s+eso$'
+    - '^(?:(?:puedes|podrías)\s+)?repetir(?:lo)?(?:\s+por\s+favor)?$'
   # Forgetting the conversation diary, not a saved fact.
   diary_forget:
     - '\bolvida\s+(?:todas\s+)?(?:nuestras|mis|las|esas)\s+(?:conversaciones|charlas)\b'

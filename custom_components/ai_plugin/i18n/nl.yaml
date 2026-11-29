@@ -27,6 +27,8 @@ labels:
 templates:
   # The reply to leaving.
   farewell: "Tot straks."
+  # Quoting the announcement someone just heard. {text} is the sentence.
+  what_was_said: "Dat was een omroepbericht van {time}: \"{text}\""
   play_station: "Speel de radiozender {name}."
   attr_state:        "{label} is {val}{unit}."
   attr_pct:          "{label} is {val}%."
@@ -99,6 +101,12 @@ patterns:
   leaving:
     - '^(?:(?:oké|ok|nou)\s+)?ik\s+(?:ga|vertrek|ben)\s+(?:(?:nu|dan)\s+)*(?:weg|ervandoor|vertrokken|gaan)$'
     - '^(?:(?:oké|ok|nou)\s+)?ik\s+(?:ga|vertrek)(?:\s+(?:nu|dan))+$'
+  # Asking what was just said: answered from the last announcement when
+  # one came after the assistant's last reply. The whole message.
+  what_was_said:
+    - '^(?:(?:sorry|pardon|hé|he)\s+)*wat\s+zei\s+je(?:\s+(?:net|daar|nou))?$'
+    - '^(?:(?:sorry|pardon|hé|he)\s+)*wat\s+heb\s+je\s+(?:net\s+)?gezegd$'
+    - '^(?:(?:sorry|pardon|hé|he)\s+)*wat\s+was\s+dat(?:\s+net)?$'
   # Forgetting the conversation diary, not a saved fact.
   diary_forget:
     - '\bvergeet\s+(?:al\s+)?(?:onze|mijn|de|die)\s+(?:eerdere\s+|oude\s+)?(?:gesprekken|gesprek)\b'
