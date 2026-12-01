@@ -564,3 +564,174 @@ def test_a_cleared_setting_is_removed_and_others_stay() -> None:
     ] == 0.7
     assert saved["temperature"] == 1.0
 
+
+# ── Opt-in cache metrics ─────────────────────────────────────────────────────
+
+
+def _openai_provider(**kwargs) -> OpenAICompatProvider:
+    provider = OpenAICompatProvider(
+        base_url="http://gmlx.local:8080/v1", model="secret-model-name",
+        api_key="sk-secret-key", timeout=30, **kwargs,
+    )
+    provider._is_ollama = False  # skip the /api/version probe
+    return provider
+
+
+async def _post_openai(provider: OpenAICompatProvider, body: dict, call) -> dict:
+    captured: dict = {}
+
+    def capturing_post(url, **kwargs):
+        captured.update(kwargs, url=url)
+        return _mock_response(200, body)
+
+    with patch.object(provider, "_get_session") as mock_session:
+        mock_session.return_value.post = capturing_post
+        await call(provider)
+    return captured
+
+
+_OK = {"choices": [{"message": {"content": "o"}}]}
+_HEAD = [{"role": "system", "content": "PRIVATE PROMPT"}, {"role": "user", "content": "hi"}]
+_TOOLS = [{"type": "function", "function": {"name": "get_entity", "parameters": {}}}]
+
+
+async def test_warm_still_does_nothing_for_other_openai_servers() -> None:
+    """No warmup option exists: only Ollama is ever read in ahead of a turn."""
+    provider = _openai_provider(cache_metrics=True)
+    post = MagicMock()
+    with patch.object(provider, "_get_session") as mock_session:
+        mock_session.return_value.post = post
+        assert await provider.async_warm(_HEAD, _TOOLS) is None
+    post.assert_not_called()
+
+
+async def test_ollama_still_warms() -> None:
+    provider = _make_ollama_provider("")
+    mock_resp = _mock_response(200, {"message": {"content": "o"}})
+    with patch.object(provider, "_get_session") as mock_session:
+        mock_session.return_value.post = MagicMock(return_value=mock_resp)
+        assert await provider.async_warm(_HEAD) is True
+
+
+def test_from_options_reads_cache_metrics_strictly() -> None:
+    assert OpenAICompatProvider.from_options({})._cache_metrics is False
+    assert OpenAICompatProvider.from_options({"cache_metrics": True})._cache_metrics is True
+    for odd in ("false", "true", 1, "yes", None):
+        assert OpenAICompatProvider.from_options({"cache_metrics": odd})._cache_metrics is False
+
+
+def test_cache_metrics_default_off_in_the_settings_form() -> None:
+    from custom_components.ai_plugin.const import CONF_CACHE_METRICS, DEFAULT_CACHE_METRICS
+
+    assert CONF_CACHE_METRICS == "cache_metrics"
+    assert DEFAULT_CACHE_METRICS is False
+
+
+def test_cache_metrics_advanced_option_persists_and_can_be_disabled() -> None:
+    from custom_components.ai_plugin.option_values import merge_advanced_options
+
+    saved = merge_advanced_options({"unrelated": "kept"}, {"cache_metrics": True})
+    assert saved == {"unrelated": "kept", "cache_metrics": True}
+    assert OpenAICompatProvider.from_options(saved)._cache_metrics is True
+    saved = merge_advanced_options(saved, {"cache_metrics": False})
+    assert saved == {"unrelated": "kept", "cache_metrics": False}
+    assert OpenAICompatProvider.from_options(saved)._cache_metrics is False
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (
+            {"usage": {"prompt_tokens": 11, "completion_tokens": 1,
+                       "prompt_tokens_details": {"cached_tokens": 8}}},
+            {"prompt_tokens": 11, "cached_tokens": 8, "completion_tokens": 1},
+        ),
+        # The shape GMLX reports.
+        (
+            {"usage": {"prompt_tokens": 20, "completion_tokens": 3, "total_tokens": 23,
+                       "prompt_tokens_details": {"cached_tokens": 0}}},
+            {"prompt_tokens": 20, "cached_tokens": 0, "completion_tokens": 3},
+        ),
+        ({"usage": {"prompt_tokens": 11}}, {"prompt_tokens": 11}),
+        ({}, {}),
+        (None, {}),
+        ([], {}),
+        ({"usage": None}, {}),
+        ({"usage": "lots"}, {}),
+        ({"usage": {"prompt_tokens": "11", "completion_tokens": 1.5}}, {}),
+        ({"usage": {"prompt_tokens": True, "completion_tokens": None}}, {}),
+        ({"usage": {"prompt_tokens": -1, "completion_tokens": 10**12}}, {}),
+        ({"usage": {"prompt_tokens": 5, "prompt_tokens_details": None}},
+         {"prompt_tokens": 5}),
+        ({"usage": {"prompt_tokens": 5, "prompt_tokens_details": {"cached_tokens": "x"}}},
+         {"prompt_tokens": 5}),
+        # More cached than sent cannot be true: drop the cached count.
+        ({"usage": {"prompt_tokens": 5, "prompt_tokens_details": {"cached_tokens": 9}}},
+         {"prompt_tokens": 5}),
+    ],
+)
+def test_usage_counts_keeps_only_plausible_numbers(data, expected) -> None:
+    from custom_components.ai_plugin.providers.openai_compat import usage_counts
+
+    assert usage_counts(data) == expected
+
+
+async def test_cache_metrics_are_silent_by_default(caplog) -> None:
+    provider = _openai_provider()
+    body = {**_OK, "usage": {"prompt_tokens": 11, "completion_tokens": 1}}
+    with caplog.at_level("DEBUG"):
+        await _post_openai(provider, body, lambda p: p.async_chat(_HEAD))
+    assert "cache metrics" not in caplog.text
+
+
+async def test_cache_metrics_log_only_numbers(caplog) -> None:
+    provider = _openai_provider(cache_metrics=True)
+    body = {
+        "choices": [{"message": {"content": "PRIVATE REPLY"}}],
+        "id": "chatcmpl-conversation-id",
+        "usage": {"prompt_tokens": 11, "completion_tokens": 1,
+                  "prompt_tokens_details": {"cached_tokens": 8}},
+    }
+    with caplog.at_level("DEBUG"):
+        await _post_openai(provider, body, lambda p: p.async_chat(_HEAD, _TOOLS))
+        # The streaming entry point falls back to the same buffered request.
+        await _post_openai(
+            provider, body, lambda p: p.async_chat_stream(_HEAD, _TOOLS, on_delta=print)
+        )
+        await _post_openai(provider, body, lambda p: p.async_complete(_HEAD))
+    lines = [r.getMessage() for r in caplog.records if "cache metrics" in r.getMessage()]
+    assert lines == [
+        "AI Plugin cache metrics: prompt_tokens=11 cached_tokens=8 completion_tokens=1"
+    ] * 3
+    for secret in ("PRIVATE", "sk-secret-key", "secret-model-name", "gmlx.local",
+                   "chatcmpl", "get_entity"):
+        assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [None, "x", {}, {"prompt_tokens": "many"}, {"prompt_tokens": {"n": 1}}],
+)
+async def test_cache_metrics_report_na_and_never_fail_the_request(caplog, usage) -> None:
+    provider = _openai_provider(cache_metrics=True)
+    body = {**_OK} if usage is None else {**_OK, "usage": usage}
+    with caplog.at_level("INFO"):
+        result = None
+
+        async def call(p):
+            nonlocal result
+            result = await p.async_chat(_HEAD)
+
+        await _post_openai(provider, body, call)
+    assert result is not None and result.content == "o"
+    assert "prompt_tokens=n/a cached_tokens=n/a completion_tokens=n/a" in caplog.text
+
+
+async def test_cache_metrics_log_nothing_when_the_request_fails(caplog) -> None:
+    provider = _openai_provider(cache_metrics=True)
+    with caplog.at_level("DEBUG"):
+        with patch.object(provider, "_get_session") as mock_session:
+            mock_session.return_value.post = MagicMock(return_value=_mock_response(500, {}))
+            with pytest.raises(OrchestratorError):
+                await provider.async_chat(_HEAD)
+    assert "cache metrics" not in caplog.text

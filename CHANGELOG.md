@@ -4,6 +4,31 @@ All notable changes to AI Plugin are documented in this file.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## Unreleased
+
+### Added
+
+- **Optional cache metrics (off by default).** With *Log prompt-cache token counts* on
+  (Advanced settings), successfully decoded OpenAI-compatible chat responses (such as
+  GMLX responses) produce an INFO line with reported prompt, cached and completion token
+  counts, or `n/a` when unavailable. Native Ollama requests, failed HTTP requests and
+  invalid JSON are not instrumented. A decoded response can be logged even if its message
+  format is subsequently rejected. The metrics line includes no prompt, reply, tool,
+  model, URL, key or conversation ID; no extra request is sent.
+
+  Home Assistant's default WARNING logging hides INFO lines. To see them, configure the
+  provider logger in `configuration.yaml` (merge this into any existing `logger` block):
+
+  ```yaml
+  logger:
+    default: warning
+    logs:
+      custom_components.ai_plugin.providers.openai_compat: info
+  ```
+
+  This enables other INFO messages from that provider too; it does not change the
+  contents of those other log messages.
+
 ## v1.4.1
 
 ### Heads-up when updating

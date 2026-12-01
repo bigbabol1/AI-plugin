@@ -38,6 +38,43 @@ _PROBE_TIMEOUT = 3
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
+# A token count above this is not a count: drop it rather than log it.
+_MAX_TOKEN_COUNT = 10_000_000
+
+
+def _token_count(value: Any) -> int | None:
+    """``value`` when it is a plausible token count, else None."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 0 <= value <= _MAX_TOKEN_COUNT else None
+
+
+def usage_counts(data: Any) -> dict[str, int]:
+    """The token counts an OpenAI-style response reports, numbers only.
+
+    Missing, non-numeric and implausible values are left out, so a server
+    that reports no usage (or odd usage) gives an empty dict. Nothing else
+    from the response is read.
+    """
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        return {}
+    details = usage.get("prompt_tokens_details")
+    if not isinstance(details, dict):
+        details = {}
+    counts = {
+        name: count
+        for name, raw in (
+            ("prompt_tokens", usage.get("prompt_tokens")),
+            ("cached_tokens", details.get("cached_tokens")),
+            ("completion_tokens", usage.get("completion_tokens")),
+        )
+        if (count := _token_count(raw)) is not None
+    }
+    if counts.get("cached_tokens", 0) > counts.get("prompt_tokens", _MAX_TOKEN_COUNT):
+        del counts["cached_tokens"]  # more cached than sent: not a real count
+    return counts
+
 
 def _strip_v1(base_url: str) -> str:
     """Return the server root with any trailing /v1 segment removed."""
@@ -68,6 +105,7 @@ class OpenAICompatProvider(AbstractProvider):
         context_window: int | None = None,
         enable_thinking: bool = False,
         keep_alive: str | None = None,
+        cache_metrics: bool = False,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._server_root = _strip_v1(self._base_url)
@@ -82,6 +120,7 @@ class OpenAICompatProvider(AbstractProvider):
         # The server refused reasoning for this model; read by the orchestrator.
         self.thinking_refused = False
         self._keep_alive = (keep_alive or "").strip() or None
+        self._cache_metrics = cache_metrics
         self._session: aiohttp.ClientSession | None = None
         self._is_ollama: bool | None = None
         self._probe_lock = asyncio.Lock()
@@ -93,6 +132,7 @@ class OpenAICompatProvider(AbstractProvider):
         from ..const import (  # noqa: PLC0415 — avoid import cycle at module load
             CONF_API_KEY,
             CONF_BASE_URL,
+            CONF_CACHE_METRICS,
             CONF_CONTEXT_WINDOW,
             CONF_ENABLE_THINKING,
             CONF_KEEP_ALIVE,
@@ -102,6 +142,7 @@ class OpenAICompatProvider(AbstractProvider):
             CONF_TEMPERATURE,
             CONF_TOP_P,
             DEFAULT_BASE_URL,
+            DEFAULT_CACHE_METRICS,
             DEFAULT_CONTEXT_WINDOW,
             DEFAULT_ENABLE_THINKING,
             DEFAULT_KEEP_ALIVE,
@@ -126,6 +167,9 @@ class OpenAICompatProvider(AbstractProvider):
                 options.get(CONF_ENABLE_THINKING, DEFAULT_ENABLE_THINKING)
             ),
             keep_alive=str(options.get(CONF_KEEP_ALIVE, DEFAULT_KEEP_ALIVE) or ""),
+            cache_metrics=(
+                options.get(CONF_CACHE_METRICS, DEFAULT_CACHE_METRICS) is True
+            ),
         )
 
     def _build_headers(self) -> dict[str, str]:
@@ -218,6 +262,24 @@ class OpenAICompatProvider(AbstractProvider):
         await self._chat_ollama(messages, tools, num_predict=1)
         return True
 
+    def _note_usage(self, data: Any) -> None:
+        """Log the reported token counts when cache metrics are on.
+
+        Numbers only: no prompt text, message, tool, model, URL, key or
+        conversation id ever reaches the log, and nothing here can fail a
+        request.
+        """
+        if not self._cache_metrics:
+            return
+        counts = usage_counts(data)
+        _LOGGER.info(
+            "AI Plugin cache metrics: prompt_tokens=%s cached_tokens=%s "
+            "completion_tokens=%s",
+            counts.get("prompt_tokens", "n/a"),
+            counts.get("cached_tokens", "n/a"),
+            counts.get("completion_tokens", "n/a"),
+        )
+
     async def _chat_openai(
         self,
         messages: list[dict[str, Any]],
@@ -252,6 +314,7 @@ class OpenAICompatProvider(AbstractProvider):
                     ) from None
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
+                self._note_usage(data)
                 try:
                     message = data["choices"][0]["message"]
                 except (KeyError, IndexError) as exc:

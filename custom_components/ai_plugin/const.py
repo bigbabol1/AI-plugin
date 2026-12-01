@@ -200,6 +200,11 @@ CONF_MAX_TOKENS = "max_tokens"  # 0 = omit (unlimited)
 CONF_KEEP_ALIVE = "keep_alive"
 DEFAULT_KEEP_ALIVE = ""
 
+# Opt-in, off by default: log the numeric token counts (prompt, cached,
+# completion) the server reports for each OpenAI-compatible request.
+CONF_CACHE_METRICS = "cache_metrics"
+DEFAULT_CACHE_METRICS = False
+
 # Per-message ha_local schema pruning. Off by default since v0.9.27: a
 # byte-stable tool list lets Ollama reuse its prompt prefix cache across
 # turns, which outweighs the few hundred tokens pruning saves.
