@@ -53,12 +53,14 @@ from ..const import (
     CONF_TOOL_FIND_PHONE,
     CONF_TOOL_MESSAGES,
     CONF_VOICE_MODE,
+    CONF_VOICE_OMIT_TEMP_UNIT,
     CONF_WEB_SEARCH_ENABLED,
     DEFAULT_CONTEXT_WINDOW,
     DEFAULT_DIARY_DAYS,
     DEFAULT_DIARY_ENABLED,
     DEFAULT_DIARY_SHARE,
     DEFAULT_ENABLE_THINKING,
+    DEFAULT_VOICE_OMIT_TEMP_UNIT,
     DEFAULT_MAX_TOOL_ITERATIONS,
     DEFAULT_PRUNE_TOOL_SCHEMAS,
     DEFAULT_SUMMARIZATION_ENABLED,
@@ -841,7 +843,22 @@ class Orchestrator(
             # avoids fuzzy-resolve misses on multi-sensor rooms. Falls through
             # on any miss so the LLM still handles ambiguous/novel phrasings.
             try:
-                shortcut_reply = try_shortcut(self._hass, message, lang=lang)
+                # One call, one state read, one log line. Only a real
+                # satellite with the option on hears the scale dropped
+                # (typed Assist and the compact-prompt override never do);
+                # the reply then carries its full unit-bearing text for the
+                # history.
+                shortcut_reply = try_shortcut(
+                    self._hass,
+                    message,
+                    lang=lang,
+                    omit_temp_unit=bool(
+                        on_satellite
+                        and self._entry.options.get(
+                            CONF_VOICE_OMIT_TEMP_UNIT, DEFAULT_VOICE_OMIT_TEMP_UNIT
+                        )
+                    ),
+                )
             except Exception:  # noqa: BLE001
                 _LOGGER.debug("AI Plugin: shortcut raised", exc_info=True)
                 shortcut_reply = None
@@ -849,10 +866,13 @@ class Orchestrator(
                 _LOGGER.info(
                     "AI Plugin: shortcut hit for conv=%s", conversation_id
                 )
+                # History keeps the full unit-bearing reading.
                 await self._context_mgr.add_turn(
-                    conversation_id, "assistant", shortcut_reply
+                    conversation_id,
+                    "assistant",
+                    getattr(shortcut_reply, "full", shortcut_reply),
                 )
-                return shortcut_reply
+                return str(shortcut_reply)
 
             # 1c. Pre-LLM shortcut for media playback commands (pause, next,
             # skip, resume, stop). Small models hallucinate prose

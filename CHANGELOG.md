@@ -4,6 +4,21 @@ All notable changes to AI Plugin are documented in this file.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## Unreleased
+
+### Added
+
+- **Option to drop the temperature scale from spoken room readings** (Advanced settings,
+  off by default, so nothing changes on update). With it on, a voice satellite answers
+  "what is the temperature in the kitchen?" with "22 degrees" instead of "22°C". Only a
+  plain question about the current temperature of one room, matched by its exact name or
+  alias ("what is the temperature in the kitchen", "how warm is the kitchen"), from a sensor
+  that reports °C or °F, is changed, in English. Every other phrasing (a scale, a
+  conversion, another time, "did it drop", a partial or shared room name) goes to the model
+  before any sensor is read. Nothing is
+  converted. Typed Assist and the compact-prompt option never drop the scale, and the saved
+  conversation keeps the full reading.
+
 ## v1.4.1
 
 ### Heads-up when updating

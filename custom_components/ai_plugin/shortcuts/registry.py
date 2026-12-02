@@ -87,6 +87,25 @@ def _resolve_area(hass: HomeAssistant, raw: str) -> Any | None:
     return None
 
 
+def _resolve_unique_area(hass: HomeAssistant, raw: str) -> Any | None:
+    """The one room whose name or alias is exactly ``raw``, else None.
+
+    Stricter than ``_resolve_area``, which takes the first substring match in
+    registry order ("bedroom" quietly becoming "Guest Bedroom", "it" becoming
+    "Kitchen"). No partial or synonym matching: zero or several rooms decline.
+    """
+    needle = raw.strip().lower()
+    if not needle:
+        return None
+    matches = [
+        a
+        for a in ar.async_get(hass).async_list_areas()
+        if needle == (a.name or "").strip().lower()
+        or needle in {(x or "").strip().lower() for x in (a.aliases or ())}
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _entities_in_area(hass: HomeAssistant, area_id: str) -> list[Any]:
     """Entities in an area that the user has exposed to the conversation agent.
 

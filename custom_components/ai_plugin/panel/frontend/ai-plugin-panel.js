@@ -23,7 +23,7 @@ const ADVANCED_GROUPS = {
       "keep_alive", "max_tool_iterations", "response_timeout", "prune_tool_schemas", "summarization_enabled"]],
   ],
   dialog: [
-    ["Conversation", ["system_prompt", "voice_mode", "continue_conversation", "follow_up_delay"]],
+    ["Conversation", ["system_prompt", "voice_mode", "voice_omit_temp_unit", "continue_conversation", "follow_up_delay"]],
     ["Satellites", ["self_echo_filter", "timer_announce", "feedback_loop_devices", "offline_fallback"]],
     ["Location", ["location_bias", "location_entity"]],
     ["This page", ["show_panel"]],

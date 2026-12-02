@@ -14,7 +14,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from ..i18n import L
-from .registry import _entities_in_area, _resolve_area
+from .registry import _entities_in_area, _resolve_area, _resolve_unique_area
 from .sun_time import _try_sun_shortcut, _try_time_shortcut
 
 _LOGGER = logging.getLogger(__name__)
@@ -125,6 +125,52 @@ def _round_numeric(val: Any, decimals: int = 1) -> Any:
     if f == int(f):
         return int(f)
     return round(f, decimals)
+
+# The only questions the voice option answers: a present-tense request for the
+# current temperature of one named room, in one of three plain forms, with an
+# optional "now"/"please" at the end. Anything else (a scale, a conversion,
+# another time, "did it drop", "is it getting warmer", a pronoun for the room)
+# is not listed here and goes to the model.
+_PLAIN_CURRENT_RE = re.compile(
+    r"(?:(?:what(?:'s|\s+is)\s+)?the\s+(?:current\s+)?temperature\s+(?:in|of|for)"
+    r"|temperature\s+(?:in|of|for)"
+    r"|how\s+(?:warm|hot|cold)\s+is)"
+    r"\s+(?:the\s+)?(?P<area>[a-z][a-z' -]*?)"
+    r"(?:\s+(?:right\s+now|now|currently|at\s+the\s+moment|please))?\s*[?.!]?",
+    re.IGNORECASE,
+)
+
+
+class SpokenReply(str):
+    """A reply to speak whose unit-bearing reading is kept in ``full``."""
+
+    full: str
+
+    def __new__(cls, spoken: str, full: str) -> "SpokenReply":
+        reply = super().__new__(cls, spoken)
+        reply.full = full
+        return reply
+
+
+def _spoken_degrees(state_obj: Any, lang: str) -> str | None:
+    """The reading without its scale ("22 degrees"), or None when it can't be
+    done safely: only a number the sensor itself reports in exactly
+    °C or °F is spoken this way; nothing is converted or guessed."""
+    if state_obj.attributes.get("unit_of_measurement") not in ("°C", "°F"):
+        return None
+    try:
+        float(state_obj.state)
+    except (TypeError, ValueError):
+        return None
+    shown = _round_numeric(state_obj.state) or 0  # never "-0.0"
+    return L.template(
+        "attr_state",
+        lang,
+        label=L.label("temperature", lang),
+        val=shown,
+        unit=" degree" if str(shown) in ("1", "-1") else " degrees",
+    )
+
 
 def _format_state(state_obj: Any, spec: dict, lang: str = "en") -> str | None:
     """Render a state object into a localized speech string."""
@@ -237,7 +283,13 @@ _ACTION_VERB_RE = re.compile(
     re.IGNORECASE,
 )
 
-def try_shortcut(hass: HomeAssistant, message: str, *, lang: str = "en") -> str | None:
+def try_shortcut(
+    hass: HomeAssistant,
+    message: str,
+    *,
+    lang: str = "en",
+    omit_temp_unit: bool = False,
+) -> str | None:
     """Return a deterministic reply for supported patterns, else None.
 
     Entry point used by the orchestrator before falling through to the
@@ -248,6 +300,13 @@ def try_shortcut(hass: HomeAssistant, message: str, *, lang: str = "en") -> str 
 
     Misses intentionally fall through rather than apologising so the
     LLM can still try via search_entities / web_search.
+
+    ``omit_temp_unit`` (English only) speaks a plain, current °C/°F room
+    sensor reading as "22 degrees" and returns a ``SpokenReply`` whose ``full``
+    is the usual unit-bearing text. Only a plain present-tense question about
+    one room whose name or alias matches exactly is answered this way; any
+    other phrasing declines before any state is read. Nothing is converted, and
+    a thermostat or non-°C/°F reading keeps its usual reply.
     """
     if not message or not hass:
         return None
@@ -274,11 +333,18 @@ def try_shortcut(hass: HomeAssistant, message: str, *, lang: str = "en") -> str 
     if spec is None:
         return None
 
-    raw_area = _extract_area_name(message)
+    speak_plain = bool(omit_temp_unit and lang == "en" and attr_key == "temperature")
+    if speak_plain:
+        plain = _PLAIN_CURRENT_RE.fullmatch(message.strip())
+        if plain is None:
+            return None
+        raw_area: str | None = plain.group("area")
+    else:
+        raw_area = _extract_area_name(message)
     if not raw_area:
         return None
 
-    area = _resolve_area(hass, raw_area)
+    area = (_resolve_unique_area if speak_plain else _resolve_area)(hass, raw_area)
     if area is None:
         return None
 
@@ -313,7 +379,8 @@ def try_shortcut(hass: HomeAssistant, message: str, *, lang: str = "en") -> str 
             _LOGGER.info(
                 "AI Plugin shortcut hit: %s in %s → %s", attr_key, area.name, best.entity_id
             )
-            return reply
+            spoken = _spoken_degrees(best, lang) if speak_plain else None
+            return SpokenReply(spoken, reply) if spoken and spoken != reply else reply
 
     # Temperature fallback: rooms with only a thermostat (no exposed
     # temperature sensor). Read current_temperature from climate.*.
