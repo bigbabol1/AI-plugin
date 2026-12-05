@@ -225,3 +225,16 @@ patterns:
   # "When I say ...": a routine by phrase, which cannot be saved yet.
   phrase_routine:
     - '^(?:als|wanneer)\s+(?:ik|we)\s+.*\bzeg(?:gen)?\b'
+
+  # Talk in the room after a false wake, or words for the assistant? A clause
+  # that starts like a question or an instruction is for the assistant.
+  talk_addressed_start:
+    - '^(?:alsjeblieft\s+|alstublieft\s+|hey\s+|ok[ée]?\s+)?(?:wie|wat|wanneer|waar|waarom|hoe|welke?|hoeveel|is|zijn|was|waren|heb|heeft|kan|kun|kunt|zou|wil|zet|doe|maak|speel|stop|pauzeer|herinner|onthoud|vergeet|zeg|vertel|voeg|toon|laat|bel|open|sluit|dim|zoek|kijk|controleer|stuur|annuleer|start|begin|herhaal|draai)\b'
+  # Anywhere in a turn: asking politely, or naming something the assistant
+  # looks after.
+  talk_addressed_anywhere:
+    - '\b(?:alsjeblieft|alstublieft|kun\s+je|kan\s+je|zou\s+je|ik\s+wil|ik\s+zou\s+graag|lichten?|lampen?|timer|wekker|alarm|muziek|liedje|radio|weer|temperatuur|verwarming|tv|televisie|volume|boodschappenlijst|herinnering|agenda|kalender|printer|rolluiken?|zonwering|lichter|donkerder|harder|zachter|warmer|kouder)\b'
+  # A short turn that greets, thanks or talks about oneself is said to the
+  # assistant too ("Thanks.", "I'm home."); only short turns are checked.
+  talk_social:
+    - '^(?:(?:hallo|hoi|hey|goedemorgen|goedemiddag|goedenavond|goede(?:n)?\s+(?:morgen|middag|avond)|welterusten|dank\s+je(?:\s+wel)?|bedankt|dankjewel|dankuwel|doei|dag|tot\s+(?:straks|zo|morgen|later)|laat\s+maar|maakt\s+niet\s+uit|top|perfect|super|sorry|excuus)\b|(?:ik|me|mij|mijn|wij|we|ons|onze|jij|je|jouw|u|uw)\b)'

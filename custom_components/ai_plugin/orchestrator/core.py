@@ -50,6 +50,7 @@ from ..const import (
     CONF_SUMMARIZATION_ENABLED,
     CONF_TOOL_ALARMS,
     CONF_TOOL_BROADCAST,
+    CONF_TOOL_CALENDAR,
     CONF_TOOL_FIND_PHONE,
     CONF_TOOL_MESSAGES,
     CONF_VOICE_MODE,
@@ -69,7 +70,7 @@ from ..const import (
 from ..context_manager import ContextManager
 from ..diary import BLOCK_MARKER as DIARY_MARKER, format_block as format_diary_block
 from ..diary.writer import build_prompt as diary_prompt, parse_notes as diary_notes
-from ..exceptions import BackendUnreachable
+from ..exceptions import BackendUnreachable, TurnOverheard
 from ..i18n import L, SUPPORTED_LANGS
 from ..providers.openai_compat import OpenAICompatProvider
 from ..shortcuts import (
@@ -115,6 +116,12 @@ from ..tools.calendar_events import (
     REMOVE_TOOL_SCHEMA as CALENDAR_REMOVE_SCHEMA,
     async_add_event,
     async_remove_event,
+)
+from ..tools.calendar_read import (
+    HA_CALENDAR_TOOLS,
+    READ_TOOL_NAME as CALENDAR_READ_TOOL,
+    READ_TOOL_SCHEMA as CALENDAR_READ_SCHEMA,
+    async_read_events,
 )
 from ..tools.ha_local.schemas import MOVE_MUSIC_SCHEMA, TOOLS_THE_PLUGIN_COVERS
 from ..tools.tell import (
@@ -319,6 +326,8 @@ _BROADCAST_ANSWER_S = 60.0
 # nor scripts the user exposed.
 _HOME_ASSISTANT_BUILTIN_TOOLS = frozenset({
     "GetLiveContext", "GetDateTime", "todo_get_items", "calendar_get_events",
+    # The same tools under their names since Home Assistant 2026.12.
+    "todo__get_items", "calendar__get_events",
 })
 
 
@@ -595,9 +604,16 @@ class Orchestrator(
                 tell["function"]["description"] = tell["function"]["description"].replace(
                     " For every room use HassBroadcast.", ""
                 )
+            if self._feature_on(CONF_TOOL_CALENDAR):
+                # Ours reads whole days; Home Assistant's reads "today from
+                # now" or a week, and tomorrow's events came out as today's.
+                tool_schemas = [
+                    s for s in tool_schemas
+                    if s.get("function", {}).get("name") not in HA_CALENDAR_TOOLS
+                ]
             tool_schemas = [
-                *tool_schemas, *SCHEDULER_TOOL_SCHEMAS, CALENDAR_SCHEMA,
-                CALENDAR_REMOVE_SCHEMA, tell,
+                *tool_schemas, *SCHEDULER_TOOL_SCHEMAS, CALENDAR_READ_SCHEMA,
+                CALENDAR_SCHEMA, CALENDAR_REMOVE_SCHEMA, tell,
                 MOVE_MUSIC_SCHEMA,
             ]
         off = self._tools_off()
@@ -628,6 +644,7 @@ class Orchestrator(
         user_id: str | None = None,
         on_delta=None,
         sentence_trigger=None,  # Callable[[], Awaitable[str | None]] | None
+        overheard_suspect: bool = False,
     ) -> str:
         """Process a user message and return the assistant's reply.
 
@@ -639,6 +656,10 @@ class Orchestrator(
                        in future; currently unused in Week 1).
             sentence_trigger: Runs Home Assistant's sentence triggers for
                        this turn; their reply, or None when none matched.
+            overheard_suspect: A short voice turn that may be talk in the
+                       room after a false wake. When the model calls no tool
+                       for it, the turn is taken back and TurnOverheard is
+                       raised instead of a reply.
 
         Returns:
             The assistant's reply text.
@@ -1140,6 +1161,16 @@ class Orchestrator(
                 raise
 
             model_reply = reply
+            # 5a. A short turn that read like talk in the room ("Little white
+            # flowers on it." after a false wake, 2026-12-05) and gave the
+            # model nothing to do: no reply, before any retry below could
+            # push it into acting ("Two more episodes and then bed" came back
+            # as a reminder claimed but never set, in replay).
+            if overheard_suspect and not any(m.get("tool_calls") for m in tool_msgs):
+                await self._context_mgr.remove_last_turn(conversation_id)
+                self._diary_drop_user_turn(conversation_id)
+                self.last_turn = {"tools": [], "safeguards": ["overheard"]}
+                raise TurnOverheard
             # 5b. Grounding verifier: if the user asked a state-set question
             # ("any lights on?", "which switches are off?") and the tool loop
             # never called list_entities, the model is answering from imagination.
@@ -1643,8 +1674,8 @@ class Orchestrator(
             name not in MEMORY_TOOL_NAMES
             and name not in SCHEDULER_TOOL_NAMES
             and name not in (
-                VOICE_ENROLL_TOOL, CALENDAR_TOOL, CALENDAR_REMOVE_TOOL, TELL_TOOL,
-                "move_music",
+                VOICE_ENROLL_TOOL, CALENDAR_TOOL, CALENDAR_REMOVE_TOOL,
+                CALENDAR_READ_TOOL, TELL_TOOL, "move_music",
             )
         )
 
@@ -2231,6 +2262,10 @@ class Orchestrator(
         if builtin and name == "move_music" and self._ha_local is not None:
             area = self._move_destination(arguments.get("area") or "", user_message, device_id)
             return await self._ha_local.move_music(area, device_id)
+        if builtin and name == CALENDAR_READ_TOOL and getattr(self, "_scheduler", None) is not None:
+            return await async_read_events(
+                self._hass, arguments, self._scheduler.now(), user_message=user_message
+            )
         if builtin and name == CALENDAR_TOOL and getattr(self, "_scheduler", None) is not None:
             return await async_add_event(
                 self._hass, arguments, self._scheduler.now(),
@@ -2388,6 +2423,12 @@ class Orchestrator(
             return "", texts
         return block, texts
 
+    def _diary_drop_user_turn(self, conversation_id: str) -> None:
+        """Take the newest user line back out of the diary's notes."""
+        meta = getattr(self, "_diary_convs", {}).get(conversation_id)
+        if meta and meta["turns"] and meta["turns"][-1]["role"] == "user":
+            meta["turns"].pop()
+
     def _diary_note(
         self,
         conversation_id: str,
@@ -2542,7 +2583,7 @@ class Orchestrator(
             *(ha_local.tool_names if ha_local is not None else ()),
             *SCHEDULER_TOOL_NAMES, *MEMORY_TOOL_NAMES,
             VOICE_ENROLL_TOOL, RING_PHONE_TOOL, CALENDAR_TOOL, CALENDAR_REMOVE_TOOL,
-            TELL_TOOL, "move_music", "web_search", "browse_url",
+            CALENDAR_READ_TOOL, TELL_TOOL, "move_music", "web_search", "browse_url",
         } - self._tools_off()
         for m in tool_msgs:
             for tc in m.get("tool_calls") or []:

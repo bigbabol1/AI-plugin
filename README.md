@@ -44,7 +44,7 @@ It is designed around a constraint most agents ignore: **a 7–12B model on an 8
 - First-class voice timers, with an optional announce mode for any speaker.
 - **Alarms, reminders and things to do later**: "Wake me up at 7", "Remind me to take out the trash tomorrow at 6", "Turn off the lights in 30 minutes". They survive a restart.
 - **A conversation lasts 15 minutes** on a satellite (adjustable under Memory), so "and the bedroom?" still knows what it follows.
-- **Calendar entries by voice**: "Put the dentist on my calendar for Friday at 10", and "Delete the dentist on Friday". It asks before removing anything you didn't name.
+- **Calendar by voice**: "What's on tomorrow?", "Put the dentist on my calendar for Friday at 10", and "Delete the dentist on Friday". It asks before removing anything you didn't name.
 - **Doors, windows and blinds**: "Are all windows closed?" reads the sensors, "Close all blinds except the bedroom" leaves the bedroom and the awning alone.
 - **Messages and moving music**: "Tell Anna dinner is ready", "Tell the kitchen…", "Move the music to the bedroom".
 - **Radio and speaker groups**: "Play Radio Eins", "Play jazz on all speakers".
@@ -277,9 +277,13 @@ While a satellite listens, speakers playing in its room go down to 20% of their 
 
 With voice recognition on, music that wakes a satellite by mistake gets no answer: a word or two transcribed from at least 6 seconds of audio, not a command, in a voice that matches nobody, with music playing in the room. Lyrics that come out as a full sentence still get an answer.
 
+Talk in the room that wakes a satellite by mistake (the TV, or people talking to each other) gets no answer either, and the microphone is not reopened: a spoken turn of ten words or more (six, in two sentences or more) that asks nothing, tells the assistant to do nothing and mentions nothing it looks after. A shorter one (*"Little white flowers on it."*) is dropped only when, on top of that, it greets or thanks nobody, names no room or device of your home, comes more than two minutes after the last turn on that satellite, and the model then finds nothing to do with it (calls no tool). Its reply is never spoken and the turn is not kept in the conversation. A short overheard question cannot be told from a real one and is still answered. Typed turns are never dropped. The words that show a turn is meant for the assistant are in all seven languages, and every language's words count on every pipeline.
+
 ### Calendar entries
 
-*"Put the dentist on my calendar for Friday at 10"* adds an event, one hour long unless you say otherwise, or all day if you give no time. A birthday repeats every year on its own, and *"every week"* or *"every month"* works too. A one-off date that has already passed is refused rather than added out of sight. It only uses calendars that are **exposed to Assist** and accept new events, such as a Local Calendar. With several, it asks which. If none qualifies it says so. Reading a calendar comes from Home Assistant's own tools and works the same way.
+*"Put the dentist on my calendar for Friday at 10"* adds an event, one hour long unless you say otherwise, or all day if you give no time. A birthday repeats every year on its own, and *"every week"* or *"every month"* works too. A one-off date that has already passed is refused rather than added out of sight. It only uses calendars that are **exposed to Assist** and accept new events, such as a Local Calendar. With several, it asks which. If none qualifies it says so.
+
+*"What's on tomorrow?"*, *"Do I have anything on Friday?"* or *"What's on this week?"* reads every calendar exposed to Assist for whole days, so tomorrow's events are not mixed up with today's, and each event comes with its own day and time. With several calendars, each event says which calendar it is in; *"What's on my work calendar today?"* reads only that one. Events that are already over today are marked as such. With **Calendar entries** switched off under Configure → **Tools**, Home Assistant's own calendar reading is used instead.
 
 ### Find my phone
 
@@ -382,7 +386,7 @@ You can add any other MCP tool server over HTTP or stdio. Presets are included f
 On a 7–12B model, latency is won or lost in three places:
 
 1. **Skip the LLM when possible.** The shortcut layer handles clock time, sunrise and sunset, "temperature in the bedroom", single-device on/off, covers, media transport, volume and mute. It calls HA registries and services directly, in all seven languages. Misses and anything ambiguous fall through to the LLM; the shortcut never guesses.
-2. **Reuse Ollama's prompt prefix cache.** The system prompt and tool list stay byte-stable across turns. Volatile context (`[CURRENT TIME]`, `[USER FACTS]`, `[LAST ACTION]`) goes in a late message, so each request pre-fills only the new tail, not the whole 3–6K-token prompt.
+2. **Reuse Ollama's prompt prefix cache.** The system prompt and tool list stay byte-stable across turns. Volatile context (`[CURRENT TIME]`, `[USER FACTS]`, `[LAST ACTION]`) goes in a late message, so each request pre-fills only the new tail, not the whole 3–6K-token prompt. When that head changes (a restart, a tool added), the model server reads it in while nobody is talking, so the next voice question does not wait for it. This works on Ollama and on llama.cpp, LM Studio, vLLM and MLX servers on your own network; see *Read the voice prompt in ahead*.
 3. **Speak before generation finishes.** Replies stream sentence by sentence into HA's chat log. Each sentence passes the same cleanup as the final reply, and the last sentence is held back. Streaming switches off on any turn where a verifier might still rewrite the reply.
 
 <details>
@@ -412,6 +416,7 @@ On a 7–12B model, latency is won or lost in three places:
 | Timeout | `30` s | Per LLM call. MCP tools have their own 15 s cap. |
 | Temperature / top_p / Max tokens | unset | Sampling. 1.0 / 0.4 / 512 recommended for gemma-4-12B. |
 | Ollama keep-alive | unset | Keeps the model in VRAM between requests |
+| Read the voice prompt in ahead | Ollama and servers on your network | After the voice prompt or tool list changed, the server reads it in while nobody talks: one request with a one-word reply. Not sent to Ollama's cloud or other internet services unless set to *Always*. |
 | Prune tool schemas | off | Per-message schema pruning. Defeats the prefix cache, so leave it off. |
 | Announce timers | off | Timer completions play on a media player instead of the on-device ring |
 | Long-term memory | on | `remember` / `recall` / `forget` and the saved facts. Off if you bring your own memory; saved facts are kept (see [Long-term memory](#long-term-memory)) |

@@ -252,6 +252,20 @@ class HALocalToolRegistry(
                             "Nothing is to change there; do not undo a sweep "
                             "room by room.]"
                         )
+                # "Turn off the lights except bed left": the model sends "all",
+                # but nobody said "all". Leaving something out means a sweep,
+                # and without "all" that is the room named before "except",
+                # else the caller's room. The whole-home guard below refused
+                # it and nothing was switched (2026-11-30).
+                if (
+                    said and not said_all and device_id
+                    and area_val.lower() in _SWEEP_ALL_KEYWORDS
+                ):
+                    area_val = self._area_named_in_message(before_except) or ""
+                    _LOGGER.debug(
+                        "set_area_state: 'all' without 'all' said, before an "
+                        "except: using %r (empty is the caller's room)", area_val,
+                    )
                 # Scope ladder for an OMITTED area. Small models drop the
                 # argument constantly, and defaulting straight to the
                 # calling satellite's room silently shrank whole-home

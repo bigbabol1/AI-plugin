@@ -4,6 +4,122 @@ All notable changes to AI Plugin are documented in this file.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## v1.5.0
+
+### Heads-up when updating
+
+- **Short talk after a false wake now gets no answer.** A short spoken turn that shows no
+  sign of being meant for the assistant, names nothing in your home and gives the model
+  nothing to do is dropped silently (see Fixed). If a real request ever goes unanswered,
+  look for "ignored overheard talk" in the Home Assistant log.
+- **The voice prompt is read in ahead on local servers of every kind**, not only Ollama:
+  after a restart or a tool change, one request with a one-word reply while nobody talks.
+  Services on the internet are left out. To switch it off, set *Read the voice prompt in
+  ahead* to *Never* under Configure → Advanced.
+- **With *Calendar entries* on (the default), the assistant reads calendars with its own
+  tool** and Home Assistant's calendar tool is left out. Switch *Calendar entries* off under
+  Configure → Tools to go back to Home Assistant's.
+
+### Added
+
+- **Reading the calendar by whole days.** *"What's on tomorrow?"*, *"Do I have anything
+  on Friday?"* and *"What's on this week?"* now read every calendar exposed to Assist
+  for exactly the days asked (one day by default, up to 31), with each event under its
+  own date and with its time, its calendar when there are several, and "already over"
+  for today's past events. Home Assistant's own calendar tool reads one calendar at a
+  time, from now to the end of today or for a week, and a model asked about tomorrow
+  could read today's events out as tomorrow's (reported by Isaac Finnegan). While
+  *Calendar entries* is on under Configure → Tools, Home Assistant's calendar tool is
+  left out; switched off, it is used as before. A weekday the user named wins over a
+  date the model miscounted, as when adding an event.
+- **The voice prompt is read in ahead on more servers.** After a restart or a change to the
+  tools, the plugin already had Ollama read the voice prompt in while nobody was talking.
+  llama.cpp, LM Studio, vLLM and MLX servers on your own network now get the same, which
+  matters most on a Mac, where reading a 10k-token prompt takes long. New setting *Read
+  the voice prompt in ahead* (Advanced): the default covers Ollama (not its cloud) and
+  servers on your network (home addresses, `.local` and other home names, Tailscale);
+  *Always* adds services on the internet, where it costs money; *Never* turns it off.
+  A server that does not answer is asked again later, waiting longer each time (up to 15
+  minutes); one that refuses the request for good is not asked again until the agent is
+  set up again. A typed chat turn stops a read-in in progress; a voice turn lets it finish,
+  since it needs the same prompt read. Idea and first version by Isaac Finnegan.
+- **Optional cache metrics (off by default)**, contributed by Isaac Finnegan. With *Log prompt-cache token counts* on
+  (Advanced settings), successfully decoded OpenAI-compatible chat responses (vLLM,
+  llama.cpp and the like) produce an INFO line with reported prompt, cached and completion token
+  counts, or `n/a` when unavailable. Native Ollama requests, failed HTTP requests and
+  invalid JSON are not instrumented. A decoded response can be logged even if its message
+  format is subsequently rejected. The metrics line includes no prompt, reply, tool,
+  model, URL, key or conversation ID; no extra request is sent.
+
+  Home Assistant's default WARNING logging hides INFO lines. To see them, configure the
+  provider logger in `configuration.yaml` (merge this into any existing `logger` block):
+
+  ```yaml
+  logger:
+    default: warning
+    logs:
+      custom_components.ai_plugin.providers.openai_compat: info
+  ```
+
+  This enables other INFO messages from that provider too; it does not change the
+  contents of those other log messages.
+
+### Changed
+
+- **Each delivered reminder is logged** (INFO): which satellite spoke it and whose phones
+  got the push. A reminder set from the phone app has no satellite and only reaches the
+  phone, and "it never came" could not be told from "it went somewhere unheard".
+- **Satellites no longer read out the temperature scale.** Some TTS engines spelled it
+  letter by letter ("78°F" came out as "seventy-eight degrees eff"), reported by Isaac
+  Finnegan. On a voice satellite every reply, streamed or not, now says "78°" instead of
+  "78°F" and "22°" instead of "22°C", and "78 degrees F" loses the letter too. The
+  engine reads the degree sign in its own language. Typed Assist keeps the scale, and so
+  does the saved conversation.
+
+### Fixed
+
+- **Talk in the room after a false wake is no longer answered.** The wake word fires on
+  the TV or on people talking, and the assistant answered whatever speech-to-text made of
+  it; when the answer ended on a question the microphone reopened and caught more (three
+  turns of a conversation in the room answered in a row). A spoken turn is now dropped
+  like an echo (no reply, no follow-up, nothing kept) when it reads like talk rather than
+  a request:
+  - **Ten words or more** (six in two sentences or more) with no question mark, no
+    clause that starts like a question or an instruction, nothing the assistant looks
+    after, and no command the shortcuts know. On a week of real voice turns it caught 4
+    of the 5 overheard ones and none of the 64 others.
+  - **Shorter turns** (*"Little white flowers on it."*) cannot be told from a short request
+    by their words alone ("Kitchen." got the very same "I didn't understand what you'd like
+    me to do" in replay). Such a turn is only a suspect when, besides the above, it greets
+    or thanks nobody, names no room, floor or device of the home, and comes more than two
+    minutes after the last turn on that satellite. A suspect gets no early speech, and it
+    is dropped only when the model calls no tool for it, before any retry could push the
+    model into acting on it. Replayed on gemma-4-12B with a real home's names: 14 of 14
+    made-up snippets in seven languages dropped (4 of 4 runs each), and none of 36 real
+    voice turns.
+  - The words behind both checks are in the language files for all seven languages, and
+    every language's words count on every pipeline, so a German request on an English
+    pipeline is kept. A short overheard question ("Is it the old guy?") reads like a real
+    one and is still answered. Typed turns are never dropped. Each drop logs "ignored
+    overheard talk after a false wake".
+- **"Except" with a bent lamp name, or without "all".** *"Switch off all lights except for
+  beds left"* switched nothing: the plural matched no lamp, and the model sent it as a room.
+  A name after "except" that matches no lamp whole is now matched by shared words, so
+  "beds left" finds the lamp with the alias "bed left" (only when no room is named).
+  *"Turn off the lights except for a bed left"* (no "all") was refused by the whole-home
+  guard; with an except clause and no "all", the sweep now covers the room named before
+  "except", or else the room the satellite is in.
+- **An Ollama that was asleep or still starting was used the wrong way until a reload.**
+  The plugin asks the server once whether it is Ollama. When nothing answered, it decided
+  "not Ollama" for good and used Ollama's OpenAI endpoint, which ignores the context
+  size: the prompt was cut to Ollama's small default, so tools went missing without an
+  error. Only a clear answer now counts; otherwise it asks again after 30 seconds.
+  Found by Isaac Finnegan.
+- **Home Assistant 2026.12 renamed its calendar and to-do reading tools**
+  (`calendar__get_events`, `todo__get_items`). Under the new names they were taken for
+  tools the user had added, which turned off the checks for a reply that claims an
+  action no tool did. Both names are now known.
+
 ## v1.4.1
 
 ### Heads-up when updating

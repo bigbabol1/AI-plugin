@@ -213,3 +213,16 @@ patterns:
   # "When I say ...": a routine by phrase, which cannot be saved yet.
   phrase_routine:
     - '^(?:quand|si)\s+(?:je\s+dis|on\s+dit)\b'
+
+  # Talk in the room after a false wake, or words for the assistant? A clause
+  # that starts like a question or an instruction is for the assistant.
+  talk_addressed_start:
+    - '^(?:s\x27il\s+te\s+pla[îi]t\s+|hey\s+|ok\s+)?(?:qui|que|quoi|quand|o[ùu]|pourquoi|comment|quel(?:le)?s?|combien|est-ce|peux-tu|pourrais-tu|allume|[ée]teins|mets|joue|rappelle|ajoute|dis|ouvre|ferme|arr[êe]te|baisse|monte)\b'
+  # Anywhere in a turn: asking politely, or naming something the assistant
+  # looks after.
+  talk_addressed_anywhere:
+    - '\b(?:s\x27il\s+te\s+pla[îi]t|s\x27il\s+vous\s+pla[îi]t|peux-tu|je\s+veux|je\s+voudrais|lumi[èe]res?|lampes?|minuteur|r[ée]veil|musique|radio|m[ée]t[ée]o|temp[ée]rature|chauffage|t[ée]l[ée]|volume|liste\s+de\s+courses|rappel|calendrier|imprimante|volets?|plus\s+fort|moins\s+fort)\b'
+  # A short turn that greets, thanks or talks about oneself is said to the
+  # assistant too ("Thanks.", "I'm home."); only short turns are checked.
+  talk_social:
+    - '^(?:(?:salut|bonjour|bonsoir|bonne\s+nuit|coucou|merci|au\s+revoir|[àa]\s+plus|laisse\s+tomber|pas\s+grave|d\x27accord|super|parfait|g[ée]nial|pardon|d[ée]sol[ée]e?)\b|(?:je|j\x27|moi|mon|ma|mes|nous|notre|nos|tu|ton|ta|tes|vous)\b)'

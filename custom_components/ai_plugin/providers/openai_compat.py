@@ -17,14 +17,22 @@ using the OpenAI endpoint.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import re
+import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 
-from ..exceptions import BackendUnreachable, CannotConnect, OrchestratorError
+from ..exceptions import (
+    BackendUnreachable,
+    CannotConnect,
+    OrchestratorError,
+    WarmUpRefused,
+)
 from . import ChatResponse, normalize_tool_calls
 from .base import AbstractProvider
 
@@ -35,8 +43,91 @@ _NO_THINKING = "does not support thinking"
 
 _MODEL_FETCH_TIMEOUT = 10
 _PROBE_TIMEOUT = 3
+# After a probe that says nothing about the server type (no answer, a
+# timeout, 408, 429 or a 5xx from a proxy in front of a server that is
+# down), the next probe waits this long. Until then calls take the
+# OpenAI path, as before a probe could succeed.
+_PROBE_RETRY_S = 30.0
+_PROBE_TRANSIENT_STATUSES = frozenset({408, 429})
+# A warm-up the server refuses with one of these will be refused again:
+# a bad request, a wrong path or method, a missing or wrong key.
+_WARM_REFUSED_STATUSES = frozenset({400, 401, 403, 404, 405, 422})
+
+# Prompt warm-up (CONF_PROMPT_WARMUP). "auto": Ollama, except Ollama's own
+# cloud, and any other server on the home network. "always": every server.
+# "never": none.
+WARMUP_AUTO = "auto"
+WARMUP_ALWAYS = "always"
+WARMUP_NEVER = "never"
+# Host names that only exist on a home network.
+_LOCAL_SUFFIXES = (
+    ".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa",
+    ".intranet", ".private",
+)
+# Carrier-grade NAT range, which Tailscale uses for its addresses.
+_SHARED_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _address_is_local(address: str) -> bool:
+    """True for a loopback, private, link-local or Tailscale address.
+    Raises ValueError when ``address`` is not an IP address."""
+    ip = ipaddress.ip_address(address.split("%", 1)[0])
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return (
+        ip.is_loopback or ip.is_private or ip.is_link_local
+        or (ip.version == 4 and ip in _SHARED_NET)
+    )
+
+
+async def _resolve(host: str) -> set[str]:
+    """The addresses a host name resolves to."""
+    infos = await asyncio.get_running_loop().getaddrinfo(host, None)
+    return {str(info[4][0]) for info in infos}
+
+
+def _is_ollama_cloud(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    return host == "ollama.com" or host.endswith(".ollama.com")
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+
+# A token count above this is not a count: drop it rather than log it.
+_MAX_TOKEN_COUNT = 10_000_000
+
+
+def _token_count(value: Any) -> int | None:
+    """``value`` when it is a plausible token count, else None."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 0 <= value <= _MAX_TOKEN_COUNT else None
+
+
+def usage_counts(data: Any) -> dict[str, int]:
+    """The token counts an OpenAI-style response reports, numbers only.
+
+    Missing, non-numeric and implausible values are left out, so a server
+    that reports no usage (or odd usage) gives an empty dict. Nothing else
+    from the response is read.
+    """
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        return {}
+    details = usage.get("prompt_tokens_details")
+    if not isinstance(details, dict):
+        details = {}
+    counts = {
+        name: count
+        for name, raw in (
+            ("prompt_tokens", usage.get("prompt_tokens")),
+            ("cached_tokens", details.get("cached_tokens")),
+            ("completion_tokens", usage.get("completion_tokens")),
+        )
+        if (count := _token_count(raw)) is not None
+    }
+    if counts.get("cached_tokens", 0) > counts.get("prompt_tokens", _MAX_TOKEN_COUNT):
+        del counts["cached_tokens"]  # more cached than sent: not a real count
+    return counts
 
 
 def _strip_v1(base_url: str) -> str:
@@ -68,6 +159,8 @@ class OpenAICompatProvider(AbstractProvider):
         context_window: int | None = None,
         enable_thinking: bool = False,
         keep_alive: str | None = None,
+        cache_metrics: bool = False,
+        prompt_warmup: str = WARMUP_AUTO,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._server_root = _strip_v1(self._base_url)
@@ -82,9 +175,17 @@ class OpenAICompatProvider(AbstractProvider):
         # The server refused reasoning for this model; read by the orchestrator.
         self.thinking_refused = False
         self._keep_alive = (keep_alive or "").strip() or None
+        self._cache_metrics = cache_metrics
         self._session: aiohttp.ClientSession | None = None
         self._is_ollama: bool | None = None
         self._probe_lock = asyncio.Lock()
+        self._probe_retry_at = 0.0
+        self._warmup = (
+            prompt_warmup
+            if prompt_warmup in (WARMUP_AUTO, WARMUP_ALWAYS, WARMUP_NEVER)
+            else WARMUP_AUTO
+        )
+        self._is_local: bool | None = None
 
     @classmethod
     def from_options(cls, options: dict[str, Any]) -> "OpenAICompatProvider":
@@ -93,18 +194,22 @@ class OpenAICompatProvider(AbstractProvider):
         from ..const import (  # noqa: PLC0415 — avoid import cycle at module load
             CONF_API_KEY,
             CONF_BASE_URL,
+            CONF_CACHE_METRICS,
             CONF_CONTEXT_WINDOW,
             CONF_ENABLE_THINKING,
             CONF_KEEP_ALIVE,
             CONF_MAX_TOKENS,
             CONF_MODEL,
+            CONF_PROMPT_WARMUP,
             CONF_RESPONSE_TIMEOUT,
             CONF_TEMPERATURE,
             CONF_TOP_P,
             DEFAULT_BASE_URL,
+            DEFAULT_CACHE_METRICS,
             DEFAULT_CONTEXT_WINDOW,
             DEFAULT_ENABLE_THINKING,
             DEFAULT_KEEP_ALIVE,
+            DEFAULT_PROMPT_WARMUP,
             DEFAULT_RESPONSE_TIMEOUT,
         )
 
@@ -126,6 +231,10 @@ class OpenAICompatProvider(AbstractProvider):
                 options.get(CONF_ENABLE_THINKING, DEFAULT_ENABLE_THINKING)
             ),
             keep_alive=str(options.get(CONF_KEEP_ALIVE, DEFAULT_KEEP_ALIVE) or ""),
+            cache_metrics=(
+                options.get(CONF_CACHE_METRICS, DEFAULT_CACHE_METRICS) is True
+            ),
+            prompt_warmup=str(options.get(CONF_PROMPT_WARMUP, DEFAULT_PROMPT_WARMUP)),
         )
 
     def _build_headers(self) -> dict[str, str]:
@@ -139,17 +248,23 @@ class OpenAICompatProvider(AbstractProvider):
             self._session = aiohttp.ClientSession(headers=self._build_headers())
         return self._session
 
-    async def _detect_ollama(self) -> bool:
-        """Probe /api/version once; cache the result.
+    async def _probe_ollama(self) -> bool | None:
+        """Whether the server is Ollama, or None while that is not known.
 
-        Ollama returns {"version":"X.Y.Z"} at /api/version. OpenAI, xAI,
-        LM Studio, llama.cpp all return 404. On any probe failure we
-        assume non-Ollama so behaviour falls back to the OpenAI path.
+        Ollama returns {"version":"X.Y.Z"} at /api/version; OpenAI, xAI,
+        LM Studio and llama.cpp answer 404. Only an answer that says which
+        server it is gets cached. A server that is asleep or still starting
+        says nothing about its type: taken as "not Ollama" for good, it was
+        used through /v1, which ignores num_ctx, so the prompt was cut to
+        Ollama's default context until a reload (found on Isaac Finnegan's
+        fork). Such a probe is repeated after _PROBE_RETRY_S instead.
         """
         if self._is_ollama is not None:
             return self._is_ollama
+        if time.monotonic() < self._probe_retry_at:
+            return None
         async with self._probe_lock:
-            if self._is_ollama is not None:
+            if self._is_ollama is not None or time.monotonic() < self._probe_retry_at:
                 return self._is_ollama
             url = f"{self._server_root}/api/version"
             session = self._get_session()
@@ -165,11 +280,26 @@ class OpenAICompatProvider(AbstractProvider):
                                 "AI Plugin: Ollama %s detected — using native /api/chat",
                                 data.get("version"),
                             )
+                    elif resp.status in _PROBE_TRANSIENT_STATUSES or (
+                        isinstance(resp.status, int) and resp.status >= 500
+                    ):
+                        self._probe_retry_at = time.monotonic() + _PROBE_RETRY_S
                     else:
                         self._is_ollama = False
-            except (aiohttp.ClientError, TimeoutError, ValueError):
-                self._is_ollama = False
+            except ValueError:
+                self._is_ollama = False  # a 200 that is not JSON: not Ollama
+            except (aiohttp.ClientError, TimeoutError):
+                self._probe_retry_at = time.monotonic() + _PROBE_RETRY_S
+                _LOGGER.debug(
+                    "AI Plugin: server type not known yet (no answer); asking again in %.0f s",
+                    _PROBE_RETRY_S,
+                )
             return self._is_ollama
+
+    async def _detect_ollama(self) -> bool:
+        """Whether this call goes to Ollama's native API. While the server
+        type is not known, it takes the OpenAI path."""
+        return await self._probe_ollama() is True
 
     def _strip_think(self, content: str | None) -> str | None:
         if not content:
@@ -206,26 +336,112 @@ class OpenAICompatProvider(AbstractProvider):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
     ) -> bool | None:
-        """Have Ollama read a prompt in without answering it (one token).
+        """Have the server read a prompt in without answering it (one token).
 
         Every option that decides how the prompt is held (num_ctx, think,
-        keep_alive) is the same as on a real turn, so the next turn
-        starting with the same messages finds them already read. None when
-        the server is not Ollama.
+        keep_alive, the tools) is the same as on a real turn, so the next
+        turn starting with the same messages finds them already read. The
+        reply is never looked at.
+
+        None when this server is not warmed: the setting says never, or, on
+        "auto", it is Ollama's cloud or another server off the home network,
+        where a warm-up costs money and saves little. Raises when it could
+        not be done now (BackendUnreachable, OrchestratorError) or will
+        never be (WarmUpRefused).
         """
-        if not await self._detect_ollama():
+        if self._warmup == WARMUP_NEVER:
             return None
-        await self._chat_ollama(messages, tools, num_predict=1)
+        state = await self._probe_ollama()
+        if state is None:
+            raise BackendUnreachable("warm-up: server not reached yet")
+        auto = self._warmup == WARMUP_AUTO
+        if state:
+            if auto and _is_ollama_cloud(self._server_root):
+                return None
+            await self._chat_ollama(messages, tools, num_predict=1)
+            return True
+        if auto and not await self._server_is_local():
+            return None
+        await self._warm_openai(messages, tools)
         return True
 
-    async def _chat_openai(
+    async def _server_is_local(self) -> bool:
+        """True when the server is on this machine or the home network:
+        an address that is loopback, private, link-local or Tailscale, a
+        host name only a home network has, or a name resolving only to
+        such addresses. A name that cannot be resolved now is asked again
+        next time."""
+        if self._is_local is not None:
+            return self._is_local
+        host = (urlsplit(self._base_url).hostname or "").lower().rstrip(".")
+        try:
+            local = _address_is_local(host)
+        except ValueError:
+            if host == "localhost" or "." not in host or host.endswith(_LOCAL_SUFFIXES):
+                local = True
+            else:
+                try:
+                    addresses = await _resolve(host)
+                except OSError:
+                    return False
+                local = bool(addresses) and all(_address_is_local(a) for a in addresses)
+        self._is_local = local
+        return local
+
+    async def _warm_openai(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
-        max_tokens: int | None = None,
-    ) -> ChatResponse:
-        session = self._get_session()
-        url = f"{self._base_url}/chat/completions"
+    ) -> None:
+        """The warm-up on an OpenAI-compatible server: the turn's own
+        request with a one-token reply. llama.cpp, LM Studio, vLLM and MLX
+        servers keep the prompt they last read, as Ollama does."""
+        payload = self._openai_payload(messages, tools, None)
+        payload["max_tokens"] = 1
+        try:
+            async with self._get_session().post(
+                f"{self._base_url}/chat/completions",
+                json=payload,
+                timeout=aiohttp.ClientTimeout(total=self._timeout),
+            ) as resp:
+                if resp.status in _WARM_REFUSED_STATUSES:
+                    raise WarmUpRefused(resp.status)
+                if resp.status != 200:
+                    raise OrchestratorError(f"warm-up failed (HTTP {resp.status})")
+                await resp.read()
+        except OrchestratorError:
+            raise
+        except TimeoutError as exc:
+            raise BackendUnreachable("warm-up timed out") from exc
+        except aiohttp.ClientError as exc:
+            raise BackendUnreachable("warm-up request failed") from exc
+
+    def _note_usage(self, data: Any) -> None:
+        """Log the reported token counts when cache metrics are on.
+
+        Numbers only: no prompt text, message, tool, model, URL, key or
+        conversation id ever reaches the log, and nothing here can fail a
+        request.
+        """
+        if not self._cache_metrics:
+            return
+        counts = usage_counts(data)
+        _LOGGER.info(
+            "AI Plugin cache metrics: prompt_tokens=%s cached_tokens=%s "
+            "completion_tokens=%s",
+            counts.get("prompt_tokens", "n/a"),
+            counts.get("cached_tokens", "n/a"),
+            counts.get("completion_tokens", "n/a"),
+        )
+
+    def _openai_payload(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        max_tokens: int | None,
+    ) -> dict[str, Any]:
+        """The body of a chat request, shared with the warm-up so both send
+        the same model, tools and settings."""
         payload: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
@@ -239,6 +455,17 @@ class OpenAICompatProvider(AbstractProvider):
             payload["top_p"] = self._top_p
         if limit := self._reply_limit(max_tokens):
             payload["max_tokens"] = limit
+        return payload
+
+    async def _chat_openai(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        max_tokens: int | None = None,
+    ) -> ChatResponse:
+        session = self._get_session()
+        url = f"{self._base_url}/chat/completions"
+        payload = self._openai_payload(messages, tools, max_tokens)
 
         try:
             async with session.post(
@@ -252,6 +479,7 @@ class OpenAICompatProvider(AbstractProvider):
                     ) from None
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
+                self._note_usage(data)
                 try:
                     message = data["choices"][0]["message"]
                 except (KeyError, IndexError) as exc:

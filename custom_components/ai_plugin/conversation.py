@@ -45,13 +45,16 @@ from .const import (
     ends_with_question,
     follow_up_mode,
 )
-from .exceptions import BackendUnreachable, OrchestratorError
+from .exceptions import BackendUnreachable, OrchestratorError, TurnOverheard
 from .i18n import L
 from .music_ducking import room_players
 from .orchestrator import Orchestrator
+from .orchestrator.textproc import _speak_degrees
 from .shortcuts.farewell import says_leaving
 from .satellite_speech import mic2mp_for, satellite_entity
 from .shortcuts import looks_like_command
+from .shortcuts.classify import short_talk_candidate, sounds_overheard
+from .shortcuts.registry import names_something_here
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -64,6 +67,10 @@ _WORD_BREAK_RE = re.compile(r"\W+", re.UNICODE)
 # Self-echo filter window: replies older than this can't be the STT echo
 # currently arriving, and at most this many replies are kept per device.
 _ECHO_WINDOW_S = 30.0
+# A short turn within this long of the last turn on the same satellite
+# continues that conversation and is never taken for talk in the room:
+# "Just few here." answered the assistant 40 s after its reply (2026-12-04).
+_CONTINUES_TURN_S = 120.0
 _ECHO_HISTORY = 3
 
 # Tail-echo window. The mic re-arms as TTS playback ends, so the fragment it
@@ -495,6 +502,15 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
             store = {}
             self._recent_replies = store
         return store
+
+    def _turn_was_just_now(self, device_id: str | None) -> bool:
+        """True when a turn on this device ended in the last _CONTINUES_TURN_S."""
+        last = (getattr(self, "_last_turn_at", None) or {}).get(device_id or "")
+        return last is not None and time.monotonic() - last < _CONTINUES_TURN_S
+
+    def _note_turn(self, device_id: str | None) -> None:
+        if device_id:
+            self.__dict__.setdefault("_last_turn_at", {})[device_id] = time.monotonic()
 
     def _remember_reply(self, device_id: str | None, reply: str) -> None:
         if not device_id or not reply.strip():
@@ -1024,6 +1040,41 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                 user_input.device_id, user_input.text[:80],
             )
             is_echo = True
+        # Talk in the room after a false wake: the TV or people talking to
+        # each other. Only spoken turns: what is typed is meant.
+        elif (
+            user_input.device_id
+            and not self._enrollment_active(user_input.device_id)
+            and sounds_overheard(
+                user_input.text or "",
+                (user_input.language or "en").split("-")[0].lower(),
+            )
+        ):
+            _LOGGER.info(
+                "AI Plugin: ignored overheard talk after a false wake on device "
+                "%s: %r",
+                user_input.device_id, user_input.text[:80],
+            )
+            is_echo = True
+        # A short turn can be talk in the room too ("Little white flowers on
+        # it." after a false wake, 2026-12-05), but a few words cannot be told
+        # from a short request by their shape. Such a turn is only a suspect:
+        # on a satellite, with no turn there in the last two minutes (an answer
+        # to the assistant is never talk in the room), naming nothing in the
+        # home. It is dropped only if the model then calls no tool for it.
+        overheard_suspect = bool(
+            not is_echo
+            and user_input.device_id
+            and self._orchestrator.is_voice_device(user_input.device_id)
+            and not self._enrollment_active(user_input.device_id)
+            and not self._turn_was_just_now(user_input.device_id)
+            and short_talk_candidate(
+                user_input.text or "",
+                (user_input.language or "en").split("-")[0].lower(),
+            )
+            and getattr(self, "hass", None) is not None
+            and not names_something_here(self.hass, user_input.text or "")
+        )
         chain_len = self._count_chain_turn(user_input.device_id)
 
         queue: asyncio.Queue[str | None] = asyncio.Queue()
@@ -1044,13 +1095,24 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
             except Exception:  # noqa: BLE001
                 _LOGGER.debug("AI Plugin: chat-log delta stream failed", exc_info=True)
 
+        # A satellite says "22°", not "22°C": some TTS engines spell the
+        # scale out ("seventy-eight degrees eff"). History keeps the scale.
+        on_satellite = self._orchestrator.is_voice_device(user_input.device_id)
+
+        def _spoken(text: str) -> str:
+            return _speak_degrees(text) if on_satellite else text
+
         def _on_delta(text: str) -> None:
             nonlocal consumer
-            queue.put_nowait(text)
+            queue.put_nowait(_spoken(text))
             if consumer is None:
                 consumer = asyncio.get_running_loop().create_task(_consume())
 
-        stream_capable = hasattr(chat_log, "async_add_delta_content_stream")
+        # A suspect's reply must not start playing before it is known
+        # whether it is said at all.
+        stream_capable = (
+            hasattr(chat_log, "async_add_delta_content_stream") and not overheard_suspect
+        )
 
         async def _sentence_trigger() -> str | None:
             # An automation with a sentence trigger ("I'm leaving") is the
@@ -1083,7 +1145,16 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                     user_id=user_id,
                     on_delta=_on_delta if stream_capable else None,
                     sentence_trigger=_sentence_trigger,
+                    overheard_suspect=overheard_suspect,
                 )
+            except TurnOverheard:
+                _LOGGER.info(
+                    "AI Plugin: ignored overheard talk after a false wake on device "
+                    "%s (short, nothing to do): %r",
+                    user_input.device_id, user_input.text[:80],
+                )
+                reply = ""
+                is_echo = True
             except OrchestratorError as exc:
                 _LOGGER.error("AI Plugin error processing message: %s", exc)
                 error_text = str(exc)
@@ -1110,8 +1181,11 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                             "AI Plugin: delta consumer failed", exc_info=True
                         )
 
+            reply = _spoken(reply)
             # Record this reply so the next turn can recognise it as echo.
             self._remember_reply(user_input.device_id, reply)
+            if not is_echo:
+                self._note_turn(user_input.device_id)
 
         self._log_activity(
             user_input, reply, started,

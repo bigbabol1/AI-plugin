@@ -48,6 +48,68 @@ def is_exposed(hass: HomeAssistant, entity_id: str) -> bool:
         return True
 
 
+# Words that many room names share and talk uses all the time: "he just
+# left the room" names no room of this home.
+_PLACE_WORDS = frozenset("""
+    room rooms zimmer raum chambre piece pièce sala salle cuarto habitacion
+    habitación quarto pokoj pokój kamer house haus home maison casa dom huis
+    floor etage stock
+""".split())
+
+
+def names_something_here(hass: HomeAssistant, text: str) -> bool:
+    """True when a word of ``text`` belongs to the name or an alias of an
+    area, a floor, an exposed entity or that entity's device.
+
+    "Kitchen." alone is the start of a request, not talk in the room.
+    Words of four letters or more that are not common command words count.
+    Fails towards True: a registry that cannot be read must not let a
+    request be taken for talk.
+    """
+    from ..device_words import COMMON_WORDS, words  # noqa: PLC0415
+
+    said = {w for w in words(text) if len(w) >= 4} - COMMON_WORDS - _PLACE_WORDS
+    if not said:
+        return False
+    try:
+        names: list[str] = []
+        for area in ar.async_get(hass).async_list_areas():
+            names.append(area.name or "")
+            names.extend(area.aliases or ())
+            lowered = (area.name or "").lower()
+            for canonical, synonyms in _AREA_SYNONYMS.items():
+                if canonical in lowered:
+                    names.extend(synonyms)
+        try:
+            from homeassistant.helpers import floor_registry as fr  # noqa: PLC0415
+
+            for floor in fr.async_get(hass).async_list_floors():
+                names.append(floor.name or "")
+                names.extend(floor.aliases or ())
+        except ImportError:  # pragma: no cover — cores before floors
+            pass
+        ent_reg, dev_reg = er.async_get(hass), dr.async_get(hass)
+        for state in hass.states.async_all():
+            if not is_exposed(hass, state.entity_id):
+                continue
+            names.append(state.attributes.get("friendly_name") or "")
+            entry = ent_reg.async_get(state.entity_id)
+            if entry is None:
+                continue
+            names.extend(entry.aliases or ())
+            device = dev_reg.async_get(entry.device_id) if entry.device_id else None
+            if device is not None:
+                names.append(device.name_by_user or device.name or "")
+    except Exception:  # noqa: BLE001 — unknown: keep the turn
+        _LOGGER.debug("AI Plugin: home names could not be read", exc_info=True)
+        return True
+    known: set[str] = set()
+    for name in names:
+        if isinstance(name, str) and name:
+            known |= words(name)
+    return bool(said & known)
+
+
 # German → English area name synonyms. Helps when the user says
 # "schlafzimmer" but HA area is registered as "bedroom".
 _AREA_SYNONYMS: dict[str, tuple[str, ...]] = {

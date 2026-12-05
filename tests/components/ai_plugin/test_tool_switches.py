@@ -21,7 +21,7 @@ from custom_components.ai_plugin.orchestrator.prompts import prune_feature_rules
 from custom_components.ai_plugin.scheduler import Scheduler
 from custom_components.ai_plugin.scheduler.tools import TOOL_NAMES as SCHEDULER_NAMES
 from custom_components.ai_plugin.shortcuts.phone import RING_PHONE_TOOL
-from custom_components.ai_plugin.tools import calendar_events, tell
+from custom_components.ai_plugin.tools import calendar_events, calendar_read, tell
 from custom_components.ai_plugin.tools.ha_local.schemas import TOOL_NAMES as LOCAL_NAMES
 
 NOW = datetime(2026, 11, 1, 10, 0, tzinfo=ZoneInfo("Europe/Berlin"))
@@ -43,6 +43,7 @@ def test_the_feature_tool_names_are_the_real_ones() -> None:
     assert tools[c.CONF_TOOL_ALARMS] == SCHEDULER_NAMES
     assert tools[c.CONF_TOOL_CALENDAR] == {
         calendar_events.TOOL_NAME, calendar_events.REMOVE_TOOL_NAME,
+        calendar_read.READ_TOOL_NAME,
     }
     assert tools[c.CONF_TOOL_MESSAGES] == {tell.TOOL_NAME}
     assert tools[c.CONF_TOOL_BROADCAST] == {tell.BROADCAST_TOOL_NAME}

@@ -205,3 +205,16 @@ patterns:
   # "When I say ...": a routine by phrase, which cannot be saved yet.
   phrase_routine:
     - '^(?:kiedy|gdy|jak)\s+powiem\b'
+
+  # Talk in the room after a false wake, or words for the assistant? A clause
+  # that starts like a question or an instruction is for the assistant.
+  talk_addressed_start:
+    - '^(?:prosz[ęe]\s+|hej\s+|ok\s+)?(?:kto|co|kiedy|gdzie|dlaczego|czemu|jak|jaki|jaka|jakie|kt[óo]ry|kt[óo]ra|kt[óo]re|ile|czy|mo[żz]esz|w[łl][ąa]cz|wy[łl][ąa]cz|zapal|zga[śs]|ustaw|zr[óo]b|graj|zagraj|pu[śs][ćc]|zatrzymaj|stop|wstrzymaj|przypomnij|zapami[ęe]taj|zapomnij|powiedz|dodaj|poka[żz]|zadzwo[ńn]|otw[óo]rz|zamknij|przyciemnij|rozja[śs]nij|znajd[źz]|wyszukaj|sprawd[źz]|wy[śs]lij|anuluj|podg[łl]o[śs]nij|[śs]cisz|powt[óo]rz|zacznij|uruchom)\b'
+  # Anywhere in a turn: asking politely, or naming something the assistant
+  # looks after.
+  talk_addressed_anywhere:
+    - '\b(?:prosz[ęe]|mo[żz]esz|m[óo]g[łl]by[śs]|chc[ęe]|chcia[łl]a?bym|potrzebuj[ęe]|[śs]wiat[łl][oa]|lamp[aęy]|minutnik|timer|alarm|budzik|muzyk[aęi]|piosenk[aęi]|radio|pogod[aęy]|temperatur[aęy]|ogrzewanie|telewizor|tv|g[łl]o[śs]no[śs][ćc]|list[aęy]\s+zakup[óo]w|przypomnienie|kalendarz|drukark[aęi]|rolety?|[żz]aluzje|ja[śs]niej|ciemniej|g[łl]o[śs]niej|ciszej|cieplej|zimniej)\b'
+  # A short turn that greets, thanks or talks about oneself is said to the
+  # assistant too ("Thanks.", "I'm home."); only short turns are checked.
+  talk_social:
+    - '^(?:(?:cze[śs][ćc]|hej|dzie[ńn]\s+dobry|dobry\s+wiecz[óo]r|dobranoc|dzi[ęe]kuj[ęe]|dzi[ęe]ki|do\s+widzenia|na\s+razie|pa|nie\s*wa[żz]ne|zapomnij|super|[śs]wietnie|idealnie|przepraszam|sorry)\b|(?:ja|mi|mnie|m[óo]j|moja|moje|my|nasz[ae]?|ty|tw[óo]j|twoja|twoje)\b)'

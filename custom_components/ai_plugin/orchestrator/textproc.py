@@ -244,6 +244,32 @@ def _flatten_for_voice(text: str) -> str:
     cleaned = re.sub(r"\s{2,}", " ", cleaned)
     return cleaned.strip()
 
+# A temperature as a speaker reads it. Some TTS engines spell the scale out
+# letter by letter: "78°F" came out as "seventy-eight degrees eff" (PR #5,
+# 2026-12-02). Only the letter goes; the engine reads the degree sign itself,
+# in its own language and grammar ("22°" is "22 Grad", "2°" is "2 stopnie").
+_SCALE_AFTER_SIGN_RE = re.compile(r"(\d°)\s?[CF](?![^\W\d_])")
+# "78 degrees F", in the languages the plugin speaks.
+_SCALE_AFTER_WORD_RE = re.compile(
+    r"(\d\s+(?:degrees?|grad|degr[ée]s?|grados?|graus?|graad|graden"
+    r"|stopie[ńn]|stopni[ea]?))\s+[CF](?![^\W\d_])",
+    re.IGNORECASE,
+)
+
+
+def _speak_degrees(text: str) -> str:
+    """Drop the scale letter from a temperature: "22°C" -> "22°".
+
+    Only for speech: the room already knows its scale, and the history keeps
+    it. Idempotent.
+    """
+    if not text:
+        return text
+    cleaned = re.sub(r"(\d)\s+°", r"\1°", text)
+    cleaned = _SCALE_AFTER_SIGN_RE.sub(r"\1", cleaned)
+    return _SCALE_AFTER_WORD_RE.sub(r"\1", cleaned)
+
+
 def _strip_filler_closing(text: str) -> str:
     """Remove trailing 'check X for details' filler sentences.
 

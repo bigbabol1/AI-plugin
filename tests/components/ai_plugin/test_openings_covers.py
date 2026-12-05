@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from .test_ha_local import _area, _entity, _make_hass, patched_registries  # noqa: F401
+from .test_ha_local import _area, _device, _entity, _make_hass, patched_registries  # noqa: F401
 
 from custom_components.ai_plugin.tools.ha_local import HALocalToolRegistry
 from custom_components.ai_plugin.tools.ha_local.lights import (
@@ -367,3 +367,87 @@ async def test_a_room_alias_takes_out_the_phrase_not_its_words(patched_registrie
         named_text="Turn off the bed room lights.",
     )
     assert _switched(hass) == ["light.lamp_l", "light.lamp_r", "light.main"]
+
+
+# ── "except" with what speech recognition makes of a lamp's name ─────────────
+
+
+def _two_room_home(patched):
+    """A bedroom satellite; the bed lamps answer to "bed left"/"bed right"."""
+    areas = [
+        _area("a_bed", "Bedroom", ("Schlafzimmer",)),
+        _area("a_liv", "Living Room", ("Wohnzimmer",)),
+    ]
+    entities = [
+        _entity("light.lamp_l", area_id="a_bed", name="Nachttisch Links", aliases=("bed left",)),
+        _entity("light.lamp_r", area_id="a_bed", name="Nachttisch Rechts", aliases=("bed right",)),
+        _entity("light.main", area_id="a_bed", name="Hugo", aliases=("ceiling light",)),
+        _entity("light.sofa", area_id="a_liv", name="Sofa Lamp"),
+    ]
+    devices = [_device("sat_bed", "a_bed")]
+    hass, ar_r, er_r, dr_r = _make_hass(areas=areas, entities=entities, devices=devices)
+    patched(hass, ar_r, er_r, dr_r)
+    _states(hass, {e.entity_id: "on" for e in entities})
+    reg = HALocalToolRegistry(hass)
+    reg._is_exposed = lambda eid: True
+    return hass, reg
+
+
+@pytest.mark.parametrize("args", [
+    {"area": "all", "domain": "light", "action": "turn_off"},
+    {"area": "all", "domain": "light", "action": "turn_off", "except_area": "beds left"},
+])
+async def test_a_plural_from_speech_still_names_the_lamp_left_on(patched_registries, args) -> None:
+    """2026-11-30: "Switch off all lights except for beds left." The plural
+    matched no name, the model sent "beds left" as a room, and nothing was
+    switched: "I couldn't find a room called beds left"."""
+    hass, reg = _two_room_home(patched_registries)
+    out = await reg.call_tool(
+        "set_area_state", args, device_id="sat_bed",
+        user_message="Switch off all lights except for beds left.",
+    )
+    assert out.startswith("OK"), out
+    assert _switched(hass) == ["light.lamp_r", "light.main", "light.sofa"]
+
+
+async def test_except_without_all_switches_the_callers_room(patched_registries) -> None:
+    """2026-11-30: "Turn off the lights except for a bed left." The model sent
+    area "all", the whole-home guard refused it (no "all" was said), and
+    nothing was switched. Without "all" it is the room the user is in."""
+    hass, reg = _two_room_home(patched_registries)
+    out = await reg.call_tool(
+        "set_area_state", {"area": "all", "domain": "light", "action": "turn_off"},
+        device_id="sat_bed", user_message="Turn off the lights except for a bed left.",
+    )
+    assert out.startswith("OK"), out
+    assert _switched(hass) == ["light.lamp_r", "light.main"]
+
+
+async def test_without_except_or_all_the_whole_home_is_still_refused(patched_registries) -> None:
+    hass, reg = _two_room_home(patched_registries)
+    out = await reg.call_tool(
+        "set_area_state", {"area": "all", "domain": "light", "action": "turn_off"},
+        device_id="sat_bed", user_message="Turn off the bed left.",
+    )
+    assert "refused" in out
+    hass.services.async_call.assert_not_called()
+
+
+async def test_a_word_no_lamp_shares_leaves_no_lamp_out(patched_registries) -> None:
+    """What follows "except" can be another kind of device ("all lights
+    except the TV"): no light is left out then."""
+    hass, reg = _two_room_home(patched_registries)
+    await reg.call_tool(
+        "set_area_state", {"area": "all", "domain": "light", "action": "turn_off"},
+        device_id="sat_bed", user_message="Switch off all lights except for the garage.",
+    )
+    assert _switched(hass) == ["light.lamp_l", "light.lamp_r", "light.main", "light.sofa"]
+
+
+async def test_a_loose_match_never_takes_a_named_room(patched_registries) -> None:
+    hass, reg = _two_room_home(patched_registries)
+    await reg.call_tool(
+        "set_area_state", {"area": "all", "domain": "light", "action": "turn_off"},
+        device_id="sat_bed", user_message="Switch off all lights except the left one in the bedroom.",
+    )
+    assert _switched(hass) == ["light.sofa"]

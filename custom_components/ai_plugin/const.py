@@ -154,7 +154,9 @@ FEATURE_TOOLS: dict[str, frozenset[str]] = {
         "set_alarm", "set_reminder", "schedule_action", "list_scheduled",
         "cancel_scheduled",
     }),
-    CONF_TOOL_CALENDAR: frozenset({"add_calendar_event", "remove_calendar_event"}),
+    CONF_TOOL_CALENDAR: frozenset({
+        "read_calendar", "add_calendar_event", "remove_calendar_event",
+    }),
     CONF_TOOL_MESSAGES: frozenset({"tell"}),
     # Home Assistant's own announcement tool, which the plugin answers itself.
     # Off, it is left out too, so an announcement goes to the user's own tool.
@@ -199,6 +201,17 @@ CONF_MAX_TOKENS = "max_tokens"  # 0 = omit (unlimited)
 # OLLAMA_KEEP_ALIVE env var. Ignored by non-Ollama backends.
 CONF_KEEP_ALIVE = "keep_alive"
 DEFAULT_KEEP_ALIVE = ""
+
+# Opt-in, off by default: log the numeric token counts (prompt, cached,
+# completion) the server reports for each OpenAI-compatible request.
+CONF_CACHE_METRICS = "cache_metrics"
+DEFAULT_CACHE_METRICS = False
+
+# Reading the voice prompt in ahead of the next voice turn, while nobody
+# talks. "auto": Ollama (not its cloud) and any other server on the home
+# network; "always": every server, also paid ones; "never": none.
+CONF_PROMPT_WARMUP = "prompt_warmup"
+DEFAULT_PROMPT_WARMUP = "auto"
 
 # Per-message ha_local schema pruning. Off by default since v0.9.27: a
 # byte-stable tool list lets Ollama reuse its prompt prefix cache across
@@ -300,6 +313,7 @@ _SCHEDULE_RULES = (
     "- 'move the music to the bedroom', 'take this to the kitchen': move_music(area: 'bedroom').\n"
     "- 'turn off the lights in 30 minutes': schedule_action(command: 'turn off the lights', in_minutes: 30). 'at 10 dim the lights': schedule_action(command: 'dim the lights', at: '22:00'). Never do it now and never start a timer for it.\n"
     "- 'what alarms do I have': list_scheduled. 'cancel my alarm': cancel_scheduled(kind: 'alarm').\n"
+    "- 'what's on my calendar tomorrow', 'do I have anything on Friday': read_calendar(day: 'tomorrow'), read_calendar(day: 'friday'). 'this week': read_calendar(days: 7).\n"
     "- 'put the dentist on my calendar for Friday at 10': add_calendar_event(summary: 'Dentist', day: 'friday', at: '10:00'). 'note the birthday of Anna on 1 October': add_calendar_event(summary: 'Birthday of Anna', day: that date as YYYY-MM-DD); it repeats every year on its own. 'cancel the dentist on Friday': remove_calendar_event(summary: 'Dentist', day: 'friday').\n"
     "- Say what these tools answered in one sentence. Only say it is set after the tool answered so.\n"
 )

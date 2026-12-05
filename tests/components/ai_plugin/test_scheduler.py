@@ -209,6 +209,41 @@ async def test_reminder_also_goes_to_the_persons_phone(track, announce) -> None:
     assert call.args[2] == {"title": "Erinnerung", "message": "trash"}
 
 
+async def test_a_delivered_reminder_says_where_it_went(track, announce, caplog) -> None:
+    scheduler = _scheduler()
+    phone = SimpleNamespace(service="mobile_app_lena", name="Lena", apple=False)
+    await scheduler.async_add(
+        KIND_REMINDER, NOW, text="trash", device_id=SAT, person_id="person.lena"
+    )
+    with (
+        patch("custom_components.ai_plugin.shortcuts.phone.phones_of", return_value=[phone]),
+        patch.object(engine.satellite_speech, "satellite_entity", return_value="assist_satellite.bed"),
+        caplog.at_level("INFO", logger=engine.__name__),
+    ):
+        await scheduler._async_on_timer()
+        await _settle(scheduler)
+    assert (
+        "reminder 'trash' delivered, spoken on assist_satellite.bed"
+        " and pushed to the phones of person.lena"
+    ) in caplog.text
+
+
+async def test_a_reminder_set_in_the_app_logs_the_phone_only(track, announce, caplog) -> None:
+    """Live 2026-12-01: set from the phone app, so the push was the only delivery."""
+    announce.return_value = None
+    scheduler = _scheduler()
+    phone = SimpleNamespace(service="mobile_app_lena", name="Lena", apple=False)
+    await scheduler.async_add(KIND_REMINDER, NOW, text="cable", person_id="person.lena")
+    with (
+        patch("custom_components.ai_plugin.shortcuts.phone.phones_of", return_value=[phone]),
+        caplog.at_level("INFO", logger=engine.__name__),
+    ):
+        await scheduler._async_on_timer()
+        await _settle(scheduler)
+    assert "reminder 'cable' delivered, pushed to the phones of person.lena" in caplog.text
+    assert "spoken" not in caplog.text
+
+
 async def test_reminder_nowhere_to_go_is_left_as_a_notification(track, announce) -> None:
     announce.return_value = None
     scheduler = _scheduler()
@@ -713,10 +748,10 @@ async def test_the_new_tools_come_last(track) -> None:
     """This model reacts to its neighbours in the list."""
     orch, _ = _wired()
     names = _names(orch)
-    assert names[-9:] == [
+    assert names[-10:] == [
         "set_alarm", "set_reminder", "schedule_action", "list_scheduled",
-        "cancel_scheduled", "add_calendar_event", "remove_calendar_event", "tell",
-        "move_music",
+        "cancel_scheduled", "read_calendar", "add_calendar_event",
+        "remove_calendar_event", "tell", "move_music",
     ]
 
 

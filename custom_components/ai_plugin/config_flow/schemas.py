@@ -35,7 +35,9 @@ from ..const import (
     CONF_MAX_RESULTS,
     CONF_MAX_TOKENS,
     CONF_MAX_TOOL_ITERATIONS,
+    CONF_CACHE_METRICS,
     CONF_KEEP_ALIVE,
+    CONF_PROMPT_WARMUP,
     CONF_PRUNE_TOOL_SCHEMAS,
     CONF_RESPONSE_TIMEOUT,
     CONF_OFFLINE_FALLBACK,
@@ -64,6 +66,8 @@ from ..const import (
     DEFAULT_LOCATION_BIAS,
     DEFAULT_MAX_RESULTS,
     DEFAULT_MAX_TOOL_ITERATIONS,
+    DEFAULT_CACHE_METRICS,
+    DEFAULT_PROMPT_WARMUP,
     DEFAULT_KEEP_ALIVE,
     DEFAULT_PRUNE_TOOL_SCHEMAS,
     DEFAULT_RESPONSE_TIMEOUT,
@@ -293,6 +297,23 @@ def _advanced_schema(current: dict[str, Any], hass: Any) -> vol.Schema:
                 CONF_KEEP_ALIVE,
                 description={"suggested_value": current.get(CONF_KEEP_ALIVE, DEFAULT_KEEP_ALIVE)},
             ): selector.TextSelector(),
+            vol.Optional(
+                CONF_PROMPT_WARMUP,
+                default=current.get(CONF_PROMPT_WARMUP, DEFAULT_PROMPT_WARMUP),
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[
+                        {"value": "auto", "label": "Ollama and servers on your network"},
+                        {"value": "always", "label": "Always, also paid services"},
+                        {"value": "never", "label": "Never"},
+                    ],
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional(
+                CONF_CACHE_METRICS,
+                default=current.get(CONF_CACHE_METRICS, DEFAULT_CACHE_METRICS),
+            ): selector.BooleanSelector(),
             vol.Optional(
                 CONF_PRUNE_TOOL_SCHEMAS,
                 default=current.get(CONF_PRUNE_TOOL_SCHEMAS, DEFAULT_PRUNE_TOOL_SCHEMAS),

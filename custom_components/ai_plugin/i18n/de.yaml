@@ -238,3 +238,16 @@ patterns:
   # "When I say ...": a routine by phrase, which cannot be saved yet.
   phrase_routine:
     - '^(?:wenn|immer\s+wenn)\s+(?:ich|wir)\s+.*\bsagen?\b'
+
+  # Talk in the room after a false wake, or words for the assistant? A clause
+  # that starts like a question or an instruction is for the assistant.
+  talk_addressed_start:
+    - '^(?:bitte\s+|hey\s+|ok(?:ay)?\s+)?(?:wer|was|wann|wo|wohin|woher|warum|wieso|weshalb|wie|welche[rsnm]?|ist|sind|hast|hat|kannst|kann|gibt|wird|bist|schalte?|mach|mache|stell|stelle|setz|setze|dreh|drehe|spiel|spiele|erinner|erinnere|sag|sage|merk|merke|f[üu]g|f[üu]ge|ruf|rufe|zeig|zeige|[öo]ffne|schlie(?:ß|ss)e?|starte?|stopp?e?)\b'
+  # Anywhere in a turn: asking politely, or naming something the assistant
+  # looks after.
+  talk_addressed_anywhere:
+    - '\b(?:bitte|kannst\s+du|k[öo]nntest\s+du|ich\s+m[öo]chte|ich\s+will|licht(?:er)?|lampen?|timer|wecker|musik|radio|wetter|temperatur|heizung|fernseher|lautst[äa]rke|einkaufsliste|erinnerung|kalender|drucker|rollos?|jalousien?|heller|dunkler|lauter|leiser|w[äa]rmer|k[äa]lter)\b'
+  # A short turn that greets, thanks or talks about oneself is said to the
+  # assistant too ("Thanks.", "I'm home."); only short turns are checked.
+  talk_social:
+    - '^(?:(?:hallo|hi|hey|moin|servus|guten\s+(?:morgen|tag|abend)|gute\s+nacht|danke(?:\s+sch[öo]n)?|vielen\s+dank|tsch[üu]ss|bis\s+(?:dann|sp[äa]ter|morgen)|egal|vergiss\s+es|schon\s+gut|super|perfekt|toll|sorry|entschuldigung)\b|(?:ich|mir|mich|mein(?:e[nmrs]?)?|wir|unser(?:e[nmrs]?)?|du|dein(?:e[nmrs]?)?)\b)'

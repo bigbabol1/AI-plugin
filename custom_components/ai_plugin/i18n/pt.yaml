@@ -207,3 +207,16 @@ patterns:
   # "When I say ...": a routine by phrase, which cannot be saved yet.
   phrase_routine:
     - '^(?:quando|se)\s+(?:eu\s+)?disser\b'
+
+  # Talk in the room after a false wake, or words for the assistant? A clause
+  # that starts like a question or an instruction is for the assistant.
+  talk_addressed_start:
+    - '^(?:por\s+favor\s+|ei\s+|ok\s+)?(?:quem|o\s+que|que|quando|onde|aonde|por\s+que|porque|como|qual|quais|quant[oa]s?|é|est[áa]|h[áa]|tem|podes|pode|podia|poderias|liga|acende|desliga|apaga|p[õo]e|coloca|aumenta|diminui|sobe|baixa|abre|fecha|para|toca|reproduz|lembra|lembra-me|esquece|diz|diga|adiciona|acrescenta|procura|pesquisa|verifica|envia|manda|cancela|ativa|desativa|repete|come[çc]a|inicia)\b'
+  # Anywhere in a turn: asking politely, or naming something the assistant
+  # looks after.
+  talk_addressed_anywhere:
+    - '\b(?:por\s+favor|podes|pode|poderias|quero|queria|gostaria|preciso|luz|luzes|l[âa]mpadas?|candeeiros?|temporizador|alarme|despertador|m[úu]sica|can[çc][ãa]o|r[áa]dio|tempo|temperatura|aquecimento|tv|televis[ãa]o|volume|lista\s+de\s+compras|lembrete|calend[áa]rio|impressora|estores?|persianas?)\b'
+  # A short turn that greets, thanks or talks about oneself is said to the
+  # assistant too ("Thanks.", "I'm home."); only short turns are checked.
+  talk_social:
+    - '^(?:(?:ol[áa]|oi|bom\s+dia|boa\s+(?:tarde|noite)|obrigad[oa]|muito\s+obrigad[oa]|valeu|tchau|adeus|at[ée]\s+(?:logo|j[áa]|amanh[ãa])|esquece|deixa\s+(?:pra|para)\s+l[áa]|tudo\s+bem|[óo]timo|perfeito|desculp[ae])\b|(?:eu|me|meu|minha|meus|minhas|n[óo]s|noss[oa]s?|tu|voc[êe]|teu|tua|seu|sua)\b)'

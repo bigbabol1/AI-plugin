@@ -25,6 +25,7 @@ _LOGGER = logging.getLogger(__name__)
 from ...device_words import LIGHT_WORDS_RE as _LIGHT_WORDS_RE  # noqa: E402,F401
 from ...device_words import named_in as _named_in  # noqa: E402
 from ...device_words import norm_device_words as _norm_device_words  # noqa: E402
+from ...device_words import without_phrases as _without_phrases  # noqa: E402
 
 
 # White shades are colour TEMPERATURES, not colours. HA's colour names
@@ -295,7 +296,9 @@ class LightToolsMixin:
         "Lamp" and "light" count as the same word, so "the table light" finds
         the lamp called "Table lamp". A name that is also a room's name stays
         the room's: "except the kitchen" leaves the kitchen out, not a light
-        called "Kitchen".
+        called "Kitchen". When no whole name is there and no room is named,
+        the lamps whose names share the most words with the text are taken
+        (device_words.named_in), so "beds left" still finds "bed left".
         """
         norm = _norm_device_words(text)
         if not norm.strip() or not domain:
@@ -325,7 +328,21 @@ class LightToolsMixin:
             if f" {key} " in padded:
                 found[eid] = shown
                 padded = padded.replace(f" {key} ", " ")
-        return found, (padded.strip() if found else text)
+        if found:
+            return found, padded.strip()
+        # Speech recognition bends a name: "bed left" arrived as "beds left"
+        # and the lamp stayed in the sweep's way (2026-11-30). Then the lamps
+        # whose names share the most words with the text are the ones meant.
+        # Only when no room is named: a room said here stays the room's.
+        if _without_phrases(text, rooms) != norm.strip():
+            return {}, text
+        names: dict[str, list[str]] = {}
+        shown_of: dict[str, str] = {}
+        for key, eid, shown in candidates:
+            names.setdefault(eid, []).append(key)
+            shown_of[eid] = shown
+        picked = _named_in(names, text)
+        return {eid: shown_of[eid] for eid in picked}, text
 
     def _area_by_name(self, name: str):
         """The area called ``name`` (or with it as an alias), or None."""

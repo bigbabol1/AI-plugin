@@ -209,3 +209,16 @@ patterns:
   # "When I say ...": a routine by phrase, which cannot be saved yet.
   phrase_routine:
     - '^(?:cuando|si)\s+(?:yo\s+)?digo\b'
+
+  # Talk in the room after a false wake, or words for the assistant? A clause
+  # that starts like a question or an instruction is for the assistant.
+  talk_addressed_start:
+    - '^(?:por\s+favor\s+|oye\s+|vale\s+)?(?:qui[ée]n(?:es)?|qu[ée]|cu[áa]ndo|d[óo]nde|ad[óo]nde|por\s+qu[ée]|c[óo]mo|cu[áa]l(?:es)?|cu[áa]nt[oa]s?|es|est[áa]|hay|puedes|podr[íi]as|enciende|apaga|pon|ponme|sube|baja|abre|cierra|para|det[ée]n|reproduce|toca|recu[ée]rdame|recuerda|olvida|dime|di|a[ñn]ade|agrega|busca|mira|comprueba|env[íi]a|manda|cancela|activa|desactiva|silencia|repite|inicia|empieza)\b'
+  # Anywhere in a turn: asking politely, or naming something the assistant
+  # looks after.
+  talk_addressed_anywhere:
+    - '\b(?:por\s+favor|puedes|podr[íi]as|quiero|quisiera|necesito|luz|luces|l[áa]mparas?|temporizador|alarma|m[úu]sica|canci[óo]n|radio|tiempo|temperatura|calefacci[óo]n|tele|televisi[óo]n|volumen|lista\s+de\s+(?:la\s+)?compra|recordatorio|calendario|impresora|persianas?|m[áa]s\s+(?:alto|bajo|fuerte))\b'
+  # A short turn that greets, thanks or talks about oneself is said to the
+  # assistant too ("Thanks.", "I'm home."); only short turns are checked.
+  talk_social:
+    - '^(?:(?:hola|buenos\s+d[íi]as|buenas\s+(?:tardes|noches)|buenas|gracias|muchas\s+gracias|adi[óo]s|hasta\s+(?:luego|ma[ñn]ana|pronto)|chao|olv[íi]dalo|da\s+igual|vale|genial|perfecto|perd[óo]n|lo\s+siento)\b|(?:yo|me|mi|mis|nosotr[oa]s|nuestr[oa]s?|t[úu]|tu|tus|usted)\b)'

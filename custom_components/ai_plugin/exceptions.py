@@ -30,3 +30,19 @@ class BackendUnreachable(OrchestratorError):
     """
 
     nothing_done: bool = False
+
+
+class WarmUpRefused(OrchestratorError):
+    """The server refused a prompt warm-up in a way that will not change
+    (HTTP 400, 401, 403, 404, 405 or 422). The warm-up stops until the
+    agent is set up again. Carries only the status code."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"warm-up refused (HTTP {status})")
+        self.status = status
+
+
+class TurnOverheard(Exception):  # noqa: N818 — a decision, not an error
+    """A short voice turn read like talk in the room, and the model found
+    nothing to do with it. The turn was taken back out of the history; the
+    caller says nothing. Not an OrchestratorError: nothing failed."""

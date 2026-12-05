@@ -231,3 +231,16 @@ patterns:
   # "When I say ...": a routine by phrase, which cannot be saved yet.
   phrase_routine:
     - '^(?:when(?:ever)?|if)\s+(?:i|we)\s+say\b'
+
+  # Talk in the room after a false wake, or words for the assistant? A clause
+  # that starts like a question or an instruction is for the assistant.
+  talk_addressed_start:
+    - '^(?:please\s+|hey\s+|ok(?:ay)?\s+)?(?:who|what|what\x27s|whats|when|where|why|how|how\x27s|which|whose|is|are|was|were|do|does|did|can|could|will|would|should|shall|may|until|have|has|turn|switch|set|put|make|play|stop|pause|resume|skip|remind|add|remember|forget|tell|give|show|call|broadcast|announce|start|open|close|dim|find|search|look|check|read|send|cancel|undo|revert|wake|lock|unlock|heat|cool|raise|lower|increase|decrease|mute|unmute|repeat|say|let\x27s|lets|let\s+me)\b'
+  # Anywhere in a turn: asking politely, or naming something the assistant
+  # looks after.
+  talk_addressed_anywhere:
+    - '\b(?:please|can\s+you|could\s+you|would\s+you|will\s+you|i\s+want|i\x27d\s+like|i\s+would\s+like|i\s+need|remind\s+me|tell\s+me|lights?|lamps?|timer|alarm|music|song|radio|weather|temperature|heating|tv|volume|shopping\s+list|reminder|calendar|printer|purifier|blinds?|shutters?|brighter|darker|louder|quieter|warmer|colder)\b'
+  # A short turn that greets, thanks or talks about oneself is said to the
+  # assistant too ("Thanks.", "I'm home."); only short turns are checked.
+  talk_social:
+    - '^(?:(?:hi|hello|hey|good\s+(?:morning|afternoon|evening|night)|goodnight|night|thanks|thank\s+you|cheers|bye|goodbye|see\s+you|never\s*mind|sorry|great|perfect|cool|nice|wow)\b|(?:i|i\x27m|i\x27ve|i\x27ll|i\x27d|im|me|my|we|we\x27re|our|you|you\x27re|your)\b)'

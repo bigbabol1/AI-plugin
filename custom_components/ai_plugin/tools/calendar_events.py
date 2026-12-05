@@ -1,7 +1,7 @@
 """Adding an event to a calendar by voice, and removing one.
 
-Home Assistant's MCP server can read calendars (get_events) but not write to
-them. Only calendars that are exposed to Assist and accept new events are
+Home Assistant's own tools can read calendars but not write to them
+(calendar_read.py reads them by whole days). Only calendars that are exposed to Assist and accept new events are
 offered, so this never reaches a calendar the user has not shared with the
 assistant.
 """
@@ -31,7 +31,7 @@ TOOL_SCHEMA: dict[str, Any] = {
         "name": TOOL_NAME,
         "description": (
             "Add an event to a calendar: 'put the dentist on my calendar for "
-            "Friday at 10'. To read a calendar use get_events."
+            "Friday at 10'. To read a calendar use read_calendar."
         ),
         "parameters": {
             "type": "object",

@@ -326,6 +326,17 @@ class Scheduler:
         pushed = await self._async_tell_phone(job, job.text)
         if spoken is None and not pushed:
             await self._async_leave_notice(job, job.text)
+            return
+        # One line per delivery: a reminder set from the phone app has no
+        # satellite, so it only reaches the phone, and "it never came" could
+        # not be told apart from "it went somewhere unheard" (2026-12-01).
+        where = []
+        if spoken is not None:
+            satellite = satellite_speech.satellite_entity(self._hass, job.device_id)
+            where.append(f"spoken on {satellite or job.device_id}")
+        if pushed:
+            where.append(f"pushed to the phones of {job.person_id}")
+        _LOGGER.info("AI Plugin scheduler: reminder %r delivered, %s", job.text, " and ".join(where))
 
     async def _async_tell_phone(self, job: Job, text: str) -> bool:
         """Send ``text`` to the phones of the job's person; True if one took it."""
