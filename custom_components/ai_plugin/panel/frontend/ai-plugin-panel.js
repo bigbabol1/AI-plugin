@@ -20,7 +20,8 @@ const TABS = [
 const ADVANCED_GROUPS = {
   model: [
     ["Model tuning", ["context_window", "enable_thinking", "temperature", "top_p", "max_tokens",
-      "keep_alive", "max_tool_iterations", "response_timeout", "prune_tool_schemas", "summarization_enabled"]],
+      "keep_alive", "max_tool_iterations", "response_timeout", "prune_tool_schemas", "summarization_enabled",
+      "prompt_warmup", "voice_prompt_refresh_enabled", "voice_prompt_refresh_seconds", "cache_metrics"]],
   ],
   dialog: [
     ["Conversation", ["system_prompt", "voice_mode", "continue_conversation", "follow_up_delay"]],

@@ -19,6 +19,18 @@ again until the agent is set up again.
 A turn with the same head as a read-in in progress leaves it running: it
 needs that head read anyway, and stopping would throw away what was read
 so far. A turn with another prompt (typed chat) stops it.
+
+A server can also drop what it read after a while, or when something else
+used it, without the head changing. With "Re-send the voice prompt
+periodically" (voice_prompt_refresh_enabled, off by default) the same loop
+sends the unchanged head again once voice_prompt_refresh_seconds (10 minutes
+unless changed, 60 to 900) has passed since the model last got it (a
+successful read-in, or a real voice turn). Equal heads alone never mean
+"still loaded". Which servers are read in at all stays the provider's
+choice (prompt_warmup): the refresh never selects one, and a server the
+provider does not warm is not asked. Unlike a read-in of a changed head,
+which a voice turn with the same head lets finish, a refresh only keeps
+something warm: any turn at all cancels it, so it never holds up a turn.
 """
 
 from __future__ import annotations
@@ -27,8 +39,13 @@ import asyncio
 import json
 import logging
 import time
+from typing import Any
 
 from ..exceptions import WarmUpRefused
+from ..option_values import (
+    voice_prompt_refresh_enabled,
+    voice_prompt_refresh_interval,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,11 +61,25 @@ WARM_IDLE_S = 60.0
 # every check.
 WARM_BACKOFF_S = 60.0
 WARM_BACKOFF_MAX_S = 900.0
+# Longest closing the agent waits for the loop to finish being cancelled.
+WARM_CLOSE_TIMEOUT_S = 5.0
 
 
 def backoff_delay(failures: int) -> float:
     """Seconds to wait after ``failures`` failed read-ins in a row."""
     return min(WARM_BACKOFF_S * 2 ** min(max(failures - 1, 0), 10), WARM_BACKOFF_MAX_S)
+
+
+def refresh_seconds(options: Any) -> float | None:
+    """The configured refresh interval in seconds, or None when it is off.
+
+    Off unless the refresh switch is on (see voice_prompt_refresh_enabled).
+    The interval is raised to the minimum or lowered to the maximum, and an
+    unusable one (missing, 0, text) becomes the default.
+    """
+    if not voice_prompt_refresh_enabled(options):
+        return None
+    return float(voice_prompt_refresh_interval(options))
 
 
 def _retrieve(call: asyncio.Future) -> None:
@@ -91,10 +122,42 @@ class PromptWarmupMixin:
     # voice turn, or None when that is unknown or another prompt came since.
     _warm_head: tuple | None = None
     _last_llm_at: float = 0.0
+    # time.monotonic() when the model last got the head in _warm_head: a
+    # successful read-in or a real voice turn.
+    _warm_at: float = 0.0
     _voice_turn_seen: bool = False
     # The read-in request in flight and the head key it reads.
     _warm_call: asyncio.Future | None = None
     _warm_call_key: str | None = None
+    # Whether that request only refreshes an unchanged head.
+    _warm_call_refresh: bool = False
+    _warm_task: Any = None
+    # Turns running now: no read-in starts while one runs, however long.
+    _turn_active: int = 0
+
+    def _turn_begin(self) -> None:
+        """A turn starts, before it awaits anything. A refresh in flight is
+        cut off here, not only once the turn has built its prompt head: the
+        turn may spend a while on voice recognition and shortcuts first."""
+        self._turn_active += 1
+        self._last_llm_at = time.monotonic()
+        call = self._warm_call
+        if call is not None and not call.done() and self._warm_call_refresh:
+            call.cancel()
+
+    def _turn_end(self) -> None:
+        """A turn is over. Idle time counts from here, however long it ran."""
+        self._turn_active = max(0, self._turn_active - 1)
+        self._last_llm_at = time.monotonic()
+
+    async def _async_stop_warmup(self) -> None:
+        """Stop the loop and any request in flight, and wait (bounded) until
+        both have ended, so the provider session is not closed under them."""
+        task = self._warm_task
+        if task is None or task.done():
+            return
+        task.cancel()
+        await asyncio.wait({task}, timeout=WARM_CLOSE_TIMEOUT_S)
 
     def async_start_warmup(self) -> None:
         """Start the background check; it stops with async_close."""
@@ -104,6 +167,7 @@ class PromptWarmupMixin:
         task = self._hass.async_create_background_task(
             self._keep_voice_prompt_warm(), "ai_plugin voice prompt read-in"
         )
+        self._warm_task = task
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
 
@@ -114,16 +178,20 @@ class PromptWarmupMixin:
         self._last_llm_at = time.monotonic()
         key = _head_key(system_prompt, tools)
         call = self._warm_call
-        if call is not None and not call.done() and not (
-            voice_mode and key == self._warm_call_key
+        if call is not None and not call.done() and (
+            self._warm_call_refresh
+            or not (voice_mode and key == self._warm_call_key)
         ):
-            # Another prompt: the read-in only holds the server up.
+            # A refresh never holds up a turn; a read-in of another prompt
+            # only holds the server up. A read-in of this very head is what
+            # the turn needs read anyway, and is left to finish.
             call.cancel()
         if not voice_mode:
             # The model now holds the text prompt, not the voice one.
             self._warm_head = None
             return
         self._voice_turn_seen = True
+        self._warm_at = self._last_llm_at
         warm = self._warm_head
         if warm is None or warm[0] != key:
             _LOGGER.debug(
@@ -162,23 +230,40 @@ class PromptWarmupMixin:
         while True:
             await asyncio.sleep(WARM_CHECK_S)
             now = time.monotonic()
-            if now - self._last_llm_at < WARM_IDLE_S or now < retry_at:
+            if (
+                self._turn_active
+                or now - self._last_llm_at < WARM_IDLE_S
+                or now < retry_at
+            ):
                 continue
             if not self._voice_in_use():
                 continue
+            seen_llm_at = self._last_llm_at
             try:
                 system_prompt, tools = await self._voice_prompt_head()
             except Exception:  # noqa: BLE001
                 _LOGGER.debug("AI Plugin: voice prompt head failed", exc_info=True)
                 continue
+            if self._turn_active or self._last_llm_at != seen_llm_at:
+                continue  # a turn began while the head was being built
             key = _head_key(system_prompt, tools)
             warm = self._warm_head
-            if warm is not None and warm[0] == key:
+            unchanged = warm is not None and warm[0] == key
+            refresh = refresh_seconds(self._entry.options)
+            stale = (
+                unchanged
+                and refresh is not None
+                and time.monotonic() - self._warm_at >= refresh
+            )
+            if unchanged and not stale:
                 pending = None
                 continue
-            if pending != key:
+            if not unchanged and pending != key:
                 pending = key
                 continue
+            # Nothing awaits between the checks above and the request being
+            # recorded: a turn begins before them (and is seen) or after
+            # them (and cancels the request through _note_prompt_head).
             started = time.monotonic()
             call = asyncio.ensure_future(
                 self._provider.async_warm(
@@ -191,12 +276,14 @@ class PromptWarmupMixin:
             )
             call.add_done_callback(_retrieve)
             self._warm_call, self._warm_call_key = call, key
+            self._warm_call_refresh = stale
             try:
                 await asyncio.wait({call})
             finally:
                 # Also when this loop is cancelled (shutdown): no request
                 # outlives it.
                 self._warm_call = self._warm_call_key = None
+                self._warm_call_refresh = False
                 if not call.done():
                     call.cancel()
             if call.cancelled():
@@ -225,10 +312,17 @@ class PromptWarmupMixin:
                 return  # this server keeps no prompt between requests
             if self._last_llm_at > started:
                 continue  # a turn ran meanwhile and recorded its own head
-            _LOGGER.debug(
-                "AI Plugin: read in the voice prompt ahead of the next turn in %.1f s (%s)",
-                time.monotonic() - started,
-                head_change(warm[1:] if warm else None, (system_prompt, tools)),
-            )
+            if stale:
+                _LOGGER.debug(
+                    "AI Plugin: refreshed the voice prompt in %.1f s",
+                    time.monotonic() - started,
+                )
+            else:
+                _LOGGER.debug(
+                    "AI Plugin: read in the voice prompt ahead of the next turn in %.1f s (%s)",
+                    time.monotonic() - started,
+                    head_change(warm[1:] if warm else None, (system_prompt, tools)),
+                )
             self._warm_head = (key, system_prompt, tools)
+            self._warm_at = started
             pending = None

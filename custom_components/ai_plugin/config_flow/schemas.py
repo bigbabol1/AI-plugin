@@ -14,7 +14,6 @@ import voluptuous as vol
 
 from homeassistant.helpers import selector
 
-
 from ..const import (
     BACKEND_BRAVE,
     BACKEND_DUCKDUCKGO,
@@ -38,6 +37,8 @@ from ..const import (
     CONF_CACHE_METRICS,
     CONF_KEEP_ALIVE,
     CONF_PROMPT_WARMUP,
+    CONF_VOICE_PROMPT_REFRESH_ENABLED,
+    CONF_VOICE_PROMPT_REFRESH_SECONDS,
     CONF_PRUNE_TOOL_SCHEMAS,
     CONF_RESPONSE_TIMEOUT,
     CONF_OFFLINE_FALLBACK,
@@ -68,6 +69,8 @@ from ..const import (
     DEFAULT_MAX_TOOL_ITERATIONS,
     DEFAULT_CACHE_METRICS,
     DEFAULT_PROMPT_WARMUP,
+    VOICE_PROMPT_REFRESH_MAX_S,
+    VOICE_PROMPT_REFRESH_MIN_S,
     DEFAULT_KEEP_ALIVE,
     DEFAULT_PRUNE_TOOL_SCHEMAS,
     DEFAULT_RESPONSE_TIMEOUT,
@@ -84,6 +87,10 @@ from ..const import (
     FOLLOW_UP_AUTO,
     FOLLOW_UP_NEVER,
     follow_up_mode,
+)
+from ..option_values import (
+    voice_prompt_refresh_enabled,
+    voice_prompt_refresh_interval,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -308,6 +315,22 @@ def _advanced_schema(current: dict[str, Any], hass: Any) -> vol.Schema:
                         {"value": "never", "label": "Never"},
                     ],
                     mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional(
+                CONF_VOICE_PROMPT_REFRESH_ENABLED,
+                default=voice_prompt_refresh_enabled(current),
+            ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_VOICE_PROMPT_REFRESH_SECONDS,
+                default=voice_prompt_refresh_interval(current),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=VOICE_PROMPT_REFRESH_MIN_S,
+                    max=VOICE_PROMPT_REFRESH_MAX_S,
+                    step=1,
+                    mode=selector.NumberSelectorMode.BOX,
+                    unit_of_measurement="s",
                 )
             ),
             vol.Optional(

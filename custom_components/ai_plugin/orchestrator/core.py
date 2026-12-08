@@ -648,6 +648,37 @@ class Orchestrator(
     ) -> str:
         """Process a user message and return the assistant's reply.
 
+        The whole turn counts as running (see _turn_begin) from its first
+        line, so a prompt read-in never starts or goes on during it.
+        """
+        self._turn_begin()
+        try:
+            return await self._process_turn(
+                message,
+                conversation_id,
+                language,
+                device_id,
+                user_id,
+                on_delta,
+                sentence_trigger=sentence_trigger,
+                overheard_suspect=overheard_suspect,
+            )
+        finally:
+            self._turn_end()
+
+    async def _process_turn(
+        self,
+        message: str,
+        conversation_id: str,
+        language: str,
+        device_id: str | None = None,
+        user_id: str | None = None,
+        on_delta=None,
+        sentence_trigger=None,
+        overheard_suspect: bool = False,
+    ) -> str:
+        """The turn itself; see async_process.
+
         Args:
             message: The user's text input.
             conversation_id: Stable ID for this conversation thread.
@@ -2699,6 +2730,9 @@ class Orchestrator(
 
     async def async_close(self) -> None:
         """Close provider/tool sessions and cancel background work."""
+        # The read-in first, and waited for: its request must be gone before
+        # the session it uses is closed.
+        await self._async_stop_warmup()
         for task in list(getattr(self, "_bg_tasks", ())):
             task.cancel()
         if self._web_search is not None:

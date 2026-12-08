@@ -4,6 +4,27 @@ All notable changes to AI Plugin are documented in this file.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## Unreleased
+
+### Added
+
+- **Periodic voice-prompt refresh (off by default).** Two new options under Configure →
+  Advanced. *Re-send the voice prompt periodically* (`voice_prompt_refresh_enabled`) is off
+  by default. *Re-send voice prompt every (seconds)* (`voice_prompt_refresh_seconds`)
+  defaults to 600 (10 minutes) and can be set from 60 to 900. When the switch is on, the
+  prompt read-in sends the unchanged voice prompt and tool list again once that long has
+  passed since the model last got it (a successful read-in or a real voice turn), for
+  servers that drop what they read after a while. It only applies to servers
+  `prompt_warmup` already reads in, and any turn that arrives cancels a refresh in flight,
+  so a refresh never holds up a turn. Closing the agent now also cancels and waits for the
+  read-in before the provider closes.
+
+### Heads-up when updating
+
+- If you saved `voice_prompt_refresh_seconds` earlier, nothing changes: a value above 0
+  with no switch saved still means *on* at that interval, and 0 still means *off*. The
+  settings form shows the switch accordingly, and saving it stores both values.
+
 ## v1.5.0
 
 ### Heads-up when updating

@@ -213,6 +213,19 @@ DEFAULT_CACHE_METRICS = False
 CONF_PROMPT_WARMUP = "prompt_warmup"
 DEFAULT_PROMPT_WARMUP = "auto"
 
+# Re-reading an UNCHANGED voice prompt head: a server can drop what it read
+# after a while without the head changing. Off unless
+# voice_prompt_refresh_enabled is on; then the head is sent again once
+# voice_prompt_refresh_seconds (default 10 minutes, 60 to 900) have passed
+# since the model last got it (a successful read-in or a real voice turn).
+# Which servers are read in at all is still decided by prompt_warmup.
+CONF_VOICE_PROMPT_REFRESH_ENABLED = "voice_prompt_refresh_enabled"
+DEFAULT_VOICE_PROMPT_REFRESH_ENABLED = False
+CONF_VOICE_PROMPT_REFRESH_SECONDS = "voice_prompt_refresh_seconds"
+DEFAULT_VOICE_PROMPT_REFRESH_SECONDS = 600
+VOICE_PROMPT_REFRESH_MIN_S = 60
+VOICE_PROMPT_REFRESH_MAX_S = 900
+
 # Per-message ha_local schema pruning. Off by default since v0.9.27: a
 # byte-stable tool list lets Ollama reuse its prompt prefix cache across
 # turns, which outweighs the few hundred tokens pruning saves.
