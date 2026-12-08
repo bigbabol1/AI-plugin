@@ -4,6 +4,29 @@ All notable changes to AI Plugin are documented in this file.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## Unreleased
+
+### Added
+
+- **Experimental spoken waiting message before LLM replies.** A new *Speak a waiting
+  message before LLM replies (experimental)* option under Configure → Advanced, off by
+  default. On a real voice satellite whose Assist pipeline streams text-to-speech, it
+  says "Okay, one moment." (changeable under *Waiting message*) immediately before the
+  first model request, followed by a sentence break so the answer starts cleanly. The message goes
+  only to Home Assistant's streaming-TTS listener: it is never sent to the model, never
+  saved to the conversation history and not part of the final reply, though it is
+  remembered for the self-echo filter. It does nothing when Home Assistant gives the
+  turn no such listener.
+
+### Fixed
+
+- **A turn that started the waiting message is no longer left silent.** Once the message
+  has opened the TTS stream, Home Assistant does not speak the returned reply separately.
+  A buffered reply, or a reply a safeguard withheld, is now put on that same stream, and
+  when the model server is unreachable the Assist fallback runs first and its answer (or
+  the error text) is streamed instead. A silent Assist action is confirmed only when it
+  reports success with no failed targets.
+
 ## v1.5.0
 
 ### Heads-up when updating

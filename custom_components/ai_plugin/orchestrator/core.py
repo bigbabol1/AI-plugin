@@ -645,6 +645,7 @@ class Orchestrator(
         on_delta=None,
         sentence_trigger=None,  # Callable[[], Awaitable[str | None]] | None
         overheard_suspect: bool = False,
+        on_llm_start=None,
     ) -> str:
         """Process a user message and return the assistant's reply.
 
@@ -1134,7 +1135,14 @@ class Orchestrator(
             # each can be judged on what it did (helped or hurt).
             fired: list[str] = []
             # 5. Call LLM — native tool loop when tools available, plain
-            #    completion otherwise.
+            #    completion otherwise. The per-request callback emits only an
+            #    external progress event; it is deliberately invoked after
+            #    messages are built and never receives or mutates history.
+            if on_llm_start is not None:
+                try:
+                    on_llm_start()
+                except Exception:  # noqa: BLE001
+                    _LOGGER.debug("AI Plugin: LLM-start callback failed", exc_info=True)
             sent_messages = len(messages)
             try:
                 if tool_schemas:

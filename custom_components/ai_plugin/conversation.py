@@ -29,6 +29,10 @@ from .const import (
     CONF_FOLLOW_UP_DELAY,
     CONF_CONVERSATION_MEMORY,
     CONF_OFFLINE_FALLBACK,
+    CONF_LLM_WAIT_FILLER,
+    CONF_LLM_WAIT_FILLER_TEXT,
+    DEFAULT_LLM_WAIT_FILLER,
+    DEFAULT_LLM_WAIT_FILLER_TEXT,
     CONF_SELF_ECHO_FILTER,
     CONVERSATION_CLOSE_PHRASES,
     DEFAULT_FOLLOW_UP_DELAY,
@@ -459,6 +463,21 @@ async def async_setup_entry(
     # delayed microphone reopen after speaking the first question.
     hass.data.get(DOMAIN, {}).get(config_entry.entry_id, {})["conversation_entity"] = entity
     async_add_entities([entity])
+
+
+# HA's streaming TTS starts speaking once this many characters have arrived.
+_FILLER_STREAM_THRESHOLD = 61
+
+
+def _wait_filler(text: object) -> str:
+    """The configured waiting message, ready for the TTS stream.
+
+    Padded to the streaming threshold so it plays at once, and ended with a
+    blank line so Piper treats it as its own sentence before the answer.
+    """
+    phrase = text.strip() if isinstance(text, str) else ""
+    phrase = " ".join(phrase.split()) or DEFAULT_LLM_WAIT_FILLER_TEXT
+    return (phrase + " ").ljust(_FILLER_STREAM_THRESHOLD) + "\n\n"
 
 
 class AIPluginConversationEntity(conversation.ConversationEntity):
@@ -1103,7 +1122,8 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
             return _speak_degrees(text) if on_satellite else text
 
         def _on_delta(text: str) -> None:
-            nonlocal consumer
+            nonlocal consumer, final_streamed
+            final_streamed = True
             queue.put_nowait(_spoken(text))
             if consumer is None:
                 consumer = asyncio.get_running_loop().create_task(_consume())
@@ -1128,6 +1148,69 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                 return None
 
         offline = False
+        offline_handled = False
+        offline_handed: ConversationResult | None = None
+        assist_spoke = False
+        # This is intentionally not sent through _on_delta: that path uses
+        # ChatLog.async_add_delta_content_stream and persists an assistant
+        # message. HA currently exposes delta_listener for the streaming TTS
+        # event itself, which lets this opt-in progress line remain audio-only.
+        # It is an internal HA interface, so do nothing when it is absent.
+        #
+        # This does not call an announcement service: announcements are a
+        # separate pipeline turn and can play outside this satellite's Assist
+        # session. The listener only exists when HA has wired this turn to its
+        # streaming-TTS pipeline, so the feature is necessarily best-effort.
+        delta_listener = getattr(chat_log, "delta_listener", None)
+        wait_filler_enabled = (
+            self._entry.options.get(CONF_LLM_WAIT_FILLER, DEFAULT_LLM_WAIT_FILLER)
+            and stream_capable
+            and callable(delta_listener)
+            and self._orchestrator.is_voice_device(user_input.device_id)
+        )
+        wait_filler_sent = False
+        final_streamed = False
+
+        def _on_llm_start() -> None:
+            """Emit one transient streaming-TTS preamble for this LLM turn."""
+            nonlocal wait_filler_sent
+            if not wait_filler_enabled or wait_filler_sent:
+                return
+            wait_filler_sent = True
+            try:
+                # 61 characters clears HA's current streaming-TTS threshold.
+                # Do not use async_add_delta_content_stream here: it would put
+                # this preamble in the model-visible chat history.
+                filler = _wait_filler(
+                    self._entry.options.get(CONF_LLM_WAIT_FILLER_TEXT)
+                )
+                delta_listener(chat_log, {
+                    "role": "assistant",
+                    "content": filler,
+                })
+                # The filler is audible audio from this satellite, so it must
+                # be an echo candidate just like the final reply. Keeping it
+                # only in the per-device echo store avoids adding it to the
+                # ChatLog or the model's conversation history.
+                self._remember_reply(user_input.device_id, filler)
+            except Exception:  # noqa: BLE001
+                _LOGGER.debug("AI Plugin: LLM wait filler failed", exc_info=True)
+
+        def _stream_final_if_needed(reply: str) -> None:
+            """Complete HA's filler-started TTS stream for buffered replies."""
+            nonlocal final_streamed
+            # HA 2026.11 starts one TTS input stream as soon as the transient
+            # preamble crosses its streaming threshold. From that point it does
+            # not synthesize the returned plain speech separately. A buffered
+            # OpenAI-compatible provider has no deltas of its own, and a safety
+            # gate can deliberately withhold them, so put the authoritative
+            # final reply on that same stream when it has not already done so.
+            # This remains one persisted assistant message (the queue consumer),
+            # while the filler stays out of both chat/model history.
+            if wait_filler_sent and reply and not final_streamed:
+                _on_delta(reply)
+                final_streamed = True
+
         if is_echo:
             # Skip the LLM entirely; nothing to say, nothing to record.
             reply = ""
@@ -1146,7 +1229,9 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                     on_delta=_on_delta if stream_capable else None,
                     sentence_trigger=_sentence_trigger,
                     overheard_suspect=overheard_suspect,
+                    on_llm_start=_on_llm_start if wait_filler_enabled else None,
                 )
+                _stream_final_if_needed(reply)
             except TurnOverheard:
                 _LOGGER.info(
                     "AI Plugin: ignored overheard talk after a false wake on device "
@@ -1171,6 +1256,64 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                     if activity is not None:
                         activity.backend_down_until = self._backend_down_until
                     offline = True
+                if offline and wait_filler_sent:
+                    # The filler already started HA's TTS stream, and HA will
+                    # not speak the returned plain speech separately. Run the
+                    # Assist fallback now, before the consumer is closed, and
+                    # put what it says (or the error text when it fails) on
+                    # that same stream so the turn is never left silent.
+                    offline_handed = await self._ask_home_assistant(
+                        user_input, conversation_id
+                    )
+                    offline_handled = True
+                    spoken = ""
+                    handed_response = (
+                        offline_handed.response if offline_handed is not None else None
+                    )
+                    if handed_response is not None:
+                        spoken = (
+                            ((handed_response.speech or {}).get("plain") or {}).get(
+                                "speech"
+                            )
+                            or ""
+                        )
+                        if not spoken.strip():
+                            spoken = ""
+                    if not spoken and handed_response is not None:
+                        # Assist can finish an action and leave the plain
+                        # speech empty. HA keeps response_type "action_done"
+                        # even when some targets failed (partial_action_done
+                        # is deprecated), so confirm only when the type is
+                        # action_done, no error code is set and failed_results
+                        # is readable and empty. Anything else, including an
+                        # unknown status, keeps the error text, so a failure
+                        # is never announced as success.
+                        response_type = getattr(handed_response, "response_type", None)
+                        failed = getattr(handed_response, "failed_results", None)
+                        if (
+                            getattr(response_type, "value", response_type)
+                            == "action_done"
+                            and getattr(handed_response, "error_code", None) is None
+                            and isinstance(failed, (list, tuple))
+                            and not failed
+                        ):
+                            spoken = L.template(
+                                "action_done",
+                                (user_input.language or "en").split("-")[0].lower(),
+                            )
+                            self._remember_reply(user_input.device_id, spoken)
+                    # Assist failed or had nothing safe to say: speak the
+                    # error instead, which the common path below records.
+                    assist_spoke = bool(spoken)
+                    if not assist_spoke:
+                        spoken = reply
+                    if handed_response is not None:
+                        # What is returned must match what was streamed.
+                        handed_response.async_set_speech(spoken)
+                    if spoken:
+                        _on_delta(spoken)
+                elif not offline:
+                    _stream_final_if_needed(reply)
             finally:
                 if consumer is not None:
                     queue.put_nowait(None)
@@ -1183,7 +1326,11 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
 
             reply = _spoken(reply)
             # Record this reply so the next turn can recognise it as echo.
-            self._remember_reply(user_input.device_id, reply)
+            # When Assist already answered on the filler-started stream, it
+            # recorded what was actually spoken; the backend error text was
+            # never heard and must not become the newest echo candidate.
+            if not assist_spoke:
+                self._remember_reply(user_input.device_id, reply)
             if not is_echo:
                 self._note_turn(user_input.device_id)
 
@@ -1195,7 +1342,11 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
             conversation_id,
         )
         if offline:
-            handed = await self._ask_home_assistant(user_input, conversation_id)
+            handed = (
+                offline_handed
+                if offline_handled
+                else await self._ask_home_assistant(user_input, conversation_id)
+            )
             if handed is not None:
                 return handed
             _lang = (user_input.language or "en").split("-")[0].lower()
