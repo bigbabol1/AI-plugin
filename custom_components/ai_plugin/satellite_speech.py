@@ -272,14 +272,73 @@ async def async_announce(
         return None
 
 
+def _pipeline_in(hass, lang: str):
+    """The preferred Assist pipeline, or one in ``lang`` if it is not."""
+    from homeassistant.components import assist_pipeline  # noqa: PLC0415
+
+    preferred = assist_pipeline.async_get_pipeline(hass, None)
+    if pipeline_lang(preferred, "") == lang:
+        return preferred
+    for pipeline in assist_pipeline.async_get_pipelines(hass):
+        if pipeline_lang(pipeline, "") == lang and pipeline.tts_engine:
+            return pipeline
+    return preferred
+
+
+async def async_announce_on(
+    hass, entity_id: str, template_key: str, lang: str, **fmt: object
+) -> str | None:
+    """Speak the i18n template on a chosen speaker: a satellite as in
+    ``async_announce``, a media player as an announcement in the voice of
+    the preferred Assist pipeline (one in ``lang`` if that is another
+    language). Returns the sentence, or None when it could not be played.
+    Never raises."""
+    try:
+        if entity_id.startswith("assist_satellite."):
+            from homeassistant.helpers import entity_registry as er  # noqa: PLC0415
+
+            entry = er.async_get(hass).async_get(entity_id)
+            if entry is None or not entry.device_id:
+                return None
+            return await async_announce(hass, entry.device_id, template_key, lang, **fmt)
+        if not entity_id.startswith("media_player."):
+            return None
+        from homeassistant.helpers.network import get_url  # noqa: PLC0415
+
+        from .i18n import L  # noqa: PLC0415
+
+        pipeline = _pipeline_in(hass, lang)
+        text = L.template(template_key, pipeline_lang(pipeline, lang), **fmt)
+        url = speech_url(hass, text, pipeline)
+        if not url:
+            return None
+        await hass.services.async_call(
+            "media_player", "play_media",
+            {
+                "entity_id": entity_id,
+                "media_content_id": f"{get_url(hass)}{url}" if url.startswith("/") else url,
+                "media_content_type": "music",
+                "announce": True,
+            },
+            blocking=False,
+        )
+        return text
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("AI Plugin: announcement on %s failed", entity_id)
+        return None
+
+
 def _log_play_failure(task: asyncio.Task) -> None:
     if not task.cancelled() and task.exception() is not None:
         _LOGGER.debug("AI Plugin: playing the sentence failed", exc_info=task.exception())
 
 
-async def async_say(hass, device_id: str, template_key: str) -> bool:
+async def async_say(
+    hass, device_id: str, template_key: str, text: str | None = None
+) -> bool:
     """Speak the i18n template ``template_key`` on the device's satellite in
     its pipeline's language and voice, and return once it has been played.
+    ``text``, when given, is said instead of the template.
 
     Returns False when there is nowhere to play it. Never raises.
     """
@@ -290,7 +349,8 @@ async def async_say(hass, device_id: str, template_key: str) -> bool:
         if satellite is None:
             return False
         pipeline = satellite_pipeline(hass, device_id)
-        text = L.template(template_key, pipeline_lang(pipeline))
+        if not text:
+            text = L.template(template_key, pipeline_lang(pipeline))
         url = speech_url(hass, text, pipeline)
         routed = mic2mp_for(hass, satellite)
         if routed is not None:

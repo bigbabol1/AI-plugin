@@ -81,6 +81,13 @@ templates:
   message_cancelled: "D'accord, rien d'envoyé."
   schedule_not_changed: "Je n'ai rien changé. Dis-moi la nouvelle heure et je la règle."
   schedule_switched_off: "Je ne peux pas régler d'alarmes ni de rappels ici, donc rien n'a été réglé."
+  schedule_not_set: "Je n'ai pas pu le régler, il n'y a donc pas de rappel."
+  list_not_added: "Je n'ai pas pu l'ajouter à la liste, rien n'a donc été ajouté."
+  list_added: "Je les ai ajoutés à la liste {label}."
+  music_moved: "La musique joue maintenant dans {label}."
+  music_nothing_to_move: "Rien ne joue, il n'y a donc rien à déplacer."
+  music_already_there: "Elle joue déjà dans {label}."
+  music_no_speaker: "Il n'y a pas d'enceinte dans {label}."
 keywords:
   time_now:      ["quelle heure est-il", "quelle heure il est", "l'heure actuelle"]
   sun_set:       ["coucher du soleil", "se couche le soleil", "à quelle heure se couche le soleil"]
@@ -90,6 +97,9 @@ keywords:
   narration:     ["je vérifie", "je cherche", "je regarde", "je consulte", "je recherche", "je vais vérifier", "je vais chercher", "je vais regarder"]
 
 patterns:
+  # A diary note about the weather: never kept, whatever the writer does.
+  diary_weather:
+    - '\b(?:météo\w*|prévisions?)\b'
   # The user saying they are leaving: a short goodbye, never a fact to keep.
   leaving:
     - '^(?:(?:bon|bon\s+ben|allez|ok)\s+)?je\s+(?:pars|m[\x27’]en\s+vais|sors|file|y\s+vais)(?:\s+maintenant)?$'
@@ -150,6 +160,15 @@ patterns:
   # Words for a reminder or alarm, to tell such a claim from one about a calendar entry.
   schedule_thing:
     - '\b(?:rappels?|réveils?|alarmes?)\b'
+  # The assistant saying it set a reminder or will remind (first person only, so a
+  # listing such as "you have a reminder set" never matches).
+  schedule_set_claim:
+    - '\bje\s+(?:te|vous)\s+(?:le\s+)?rappellerai\b'
+    - '\bje\s+vais\s+(?:te|vous)\s+(?:le\s+)?rappeler\b'
+    - '\bj[''’]ai\s+(?:mis|programmé|créé|réglé|ajouté)\s+(?:un|une|le|la|ton|ta|votre)\s+(?:rappel|réveil|alarme)'
+  # A request to put things on a to-do list.
+  list_add_request:
+    - '\b(?:ajoute|ajouter|mets|mettre|inscris|note)\b.*\blistes?\b'
   # A user correcting something they just asked for: a new reminder then replaces its old twin.
   schedule_correction:
     - '\b(?:ma\s+faute|en\s+fait|plutôt|je\s+voulais\s+dire|désolé\w*|pardon|correction|erreur|chang\w*|modifi\w*|déplac\w*|décal\w*)\b'
@@ -163,9 +182,14 @@ patterns:
     - '\bvers\s+(?:ici|cette\s+pi[èe]ce)\b'
     - '(?<!d[\x27’])\bici(?:\s+s[\x27’]il\s+(?:te|vous)\s+pla[iî]t)?[\s.!?]*$'
     - '\bdans\s+cette\s+pi[èe]ce[\s.!?]*$'
+  # A plain request to move the music, with the room it goes to (group area) or
+  # a word for here; handled before the model (shortcuts.media.match_move_music).
+  move_music_request:
+    - '^(?:peux-tu\s+|s''il\s+te\s+plaît\s+)?(?:déplace|deplace|mets|transfère|transfere|amène|amene)\s+(?:la\s+)?(?:musique|chanson)(?:\s+(?:dans\s+(?:la\s+|le\s+|l'')|à\s+la\s+|au\s+)(?P<area>[\w\s''-]+?))?(?:\s+ici)?\s*[.!?]*$'
   # A reply saying something was done. With nothing done, it is replaced by err_action_failed.
   action_done_claim:
-    - '(?:^|[.!?,]\s+)j[\x27’]ai\s+(?:annoncé|diffusé|déplacé|ajouté|retiré|supprimé|allumé|éteint|mis\s+en\s+pause|arrêté|lancé|changé)\b'
+    - '(?:^|[.!?,]\s+)j[\x27’]ai\s+(?:annoncé|diffusé|déplacé|ajouté|retiré|supprimé|allumé|éteint|mis\s+en\s+pause|arrêté|lancé|changé|créé)\b'
+    - '(?:^|[.!?,]\s+)j[\x27’]ai\s+mis\b.*\blistes?\b'
   # Music in a second room as well, which the plugin cannot do: "also play in the bathroom".
   second_room:
     - '\b(?:mets|joue|lance)\b.*\baussi\s+(?:dans|ici|l[àa])\b'

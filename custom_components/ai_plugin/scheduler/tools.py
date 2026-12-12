@@ -10,7 +10,16 @@ from typing import Any
 
 from ..i18n import SUPPORTED_LANGS, L
 from ..satellite_speech import satellite_in_area
-from .engine import KIND_ALARM, KIND_COMMAND, KIND_REMINDER, Scheduler
+from .engine import (
+    HOME_ZONE,
+    KIND_ALARM,
+    KIND_COMMAND,
+    KIND_REMINDER,
+    ON_ARRIVE,
+    ON_LEAVE,
+    PLACE_REMINDER_DAYS,
+    Scheduler,
+)
 from .when import (
     REPEATS,
     WhenError,
@@ -90,7 +99,9 @@ TOOL_SCHEMAS: list[dict] = [
         "set_reminder",
         "Remind the user of something later: 'remind me to take out the trash "
         "tomorrow at 6'. Spoken once here and sent to their phone. For someone "
-        "else, 'remind Anna to buy milk', it goes to that person's phone.",
+        "else, 'remind Anna to buy milk', it goes to that person's phone. For a "
+        "place instead of a time, 'remind me to pack the bag when I get home': "
+        "arrive_at 'home' and no time.",
         {
             "text": {
                 "type": "string",
@@ -101,6 +112,14 @@ TOOL_SCHEMAS: list[dict] = [
                 "description": "Name, only when it is for someone else. OMIT for 'remind me'.",
             },
             **_WHEN_PROPS,
+            "arrive_at": {
+                "type": "string",
+                "description": "Instead of a time, for 'when I get home': 'home', or another place by name.",
+            },
+            "leave_from": {
+                "type": "string",
+                "description": "Instead of a time, for 'when I leave work': the place being left.",
+            },
             **_AREA_PROP,
         },
         ["text"],
@@ -209,15 +228,34 @@ def _alarm_label(raw: object, user_message: str, lang: str) -> str:
     return label
 
 
-def _line(number: int, job, now) -> str:
+def place_label(job, scheduler=None) -> str:
+    """'when Anna arrives at Home' for a reminder that waits for a place."""
+    if not getattr(job, "place", None):
+        return ""
+    hass = getattr(scheduler, "_hass", None)
+    if job.place == HOME_ZONE:
+        name = "Home"
+    else:
+        name = scheduler.zone_state(job.place) if scheduler is not None else job.place
+    person = hass.states.get(job.person_id) if hass is not None and job.person_id else None
+    who = (person.attributes.get("friendly_name") if person is not None else None) or (
+        (job.person_id or "someone").split(".", 1)[-1].replace("_", " ").title()
+    )
+    if job.on == ON_ARRIVE:
+        return f"when {who} arrives at {name}"
+    return f"when {who} leaves {name}"
+
+
+def _line(number: int, job, now, scheduler=None) -> str:
     kind = {KIND_COMMAND: "scheduled action"}.get(job.kind, job.kind)
     text = f": {job.text}" if job.text else ""
     repeat = f", repeats {job.repeat}" if job.repeat else ""
-    return f"{number}. {kind} {describe(job.due.astimezone(now.tzinfo), now)}{repeat}{text}"
+    when = place_label(job, scheduler) or describe(job.due.astimezone(now.tzinfo), now)
+    return f"{number}. {kind} {when}{repeat}{text}"
 
 
-def _listing(jobs, now) -> str:
-    return "\n".join(_line(i, job, now) for i, job in enumerate(jobs, 1))
+def _listing(jobs, now, scheduler=None) -> str:
+    return "\n".join(_line(i, job, now, scheduler) for i, job in enumerate(jobs, 1))
 
 
 async def async_call_tool(
@@ -237,7 +275,7 @@ async def async_call_tool(
     try:
         if name == "list_scheduled":
             jobs = scheduler.jobs()
-            return _listing(jobs, scheduler.now()) if jobs else "Nothing is scheduled."
+            return _listing(jobs, scheduler.now(), scheduler) if jobs else "Nothing is scheduled."
         if name == "cancel_scheduled":
             return await _async_cancel(scheduler, arguments)
         return await _async_add(
@@ -269,6 +307,11 @@ async def _async_add(
             return f"[Not set: I do not know who {for_name} is. Ask who it is for.]"
         someone_else = found != person_id
         person_id = found
+    if name == "set_reminder" and (arguments.get("arrive_at") or arguments.get("leave_from")):
+        return await _async_add_place_reminder(
+            scheduler, hass, arguments, device_id, user_id, person_id, language,
+            for_name if someone_else else "",
+        )
     in_minutes = arguments.get("in_minutes")
     if in_minutes not in (None, ""):
         in_minutes = _spoken_duration_minutes(user_message) or in_minutes
@@ -323,6 +366,79 @@ async def _async_add(
     return f"Reminder set{for_whom} for {when}: {text}."
 
 
+# Words for home in the supported languages: "when I get home" is zone.home.
+_HOME_WORDS = frozenset({
+    "home", "my home", "the house", "house", "zuhause", "zu hause", "nach hause", "daheim",
+    "heim", "haus", "maison", "la maison", "chez moi", "casa", "a casa", "thuis", "naar huis",
+    "huis", "dom", "do domu",
+})
+
+
+def _find_zone(hass, place: str) -> str | None:
+    """The zone entity for a place the user named, or None."""
+    wanted = " ".join(place.casefold().split()).strip(" .,'\"")
+    if wanted in _HOME_WORDS or wanted in ("zone.home",):
+        return HOME_ZONE
+    for state in hass.states.async_all("zone"):
+        names = {
+            str(state.attributes.get("friendly_name") or "").casefold(),
+            state.entity_id.casefold(),
+            state.entity_id.split(".", 1)[-1].replace("_", " ").casefold(),
+        }
+        if wanted in names:
+            return state.entity_id
+    return None
+
+
+async def _async_add_place_reminder(
+    scheduler, hass, arguments, device_id, user_id, person_id, language, for_name,
+) -> str:
+    """A reminder for arriving at or leaving a place instead of a time."""
+    arrive = str(arguments.get("arrive_at") or "").strip()
+    place_said = arrive or str(arguments.get("leave_from") or "").strip()
+    on = ON_ARRIVE if arrive else ON_LEAVE
+    text = str(arguments.get("text") or "").strip()
+    if not text:
+        return "[Not set: 'text' must say what to remind them of.]"
+    zone = _find_zone(hass, place_said)
+    if zone is None:
+        return (
+            f"[Not set: there is no place called {place_said}. Only home and places "
+            "set up as zones in Home Assistant work. Tell the user.]"
+        )
+    if not person_id:
+        return (
+            "[Not set: I do not know who this is for, so I cannot tell when they "
+            "arrive or leave. Ask who it is for.]"
+        )
+    who = for_name or "the user"
+    state = hass.states.get(person_id)
+    where = getattr(state, "state", None)
+    if where in (None, "", "unknown", "unavailable"):
+        return (
+            f"[Not set: Home Assistant does not know where {who} is, so it cannot "
+            "tell when they arrive or leave. Tell the user.]"
+        )
+    # Only arriving home is said in the room it was asked in; anywhere else
+    # nobody is there to hear it, so it goes to the phone alone.
+    target = device_id if (on == ON_ARRIVE and zone == HOME_ZONE) else None
+    await scheduler.async_add(
+        KIND_REMINDER,
+        scheduler.now() + timedelta(days=PLACE_REMINDER_DAYS),
+        text=text, device_id=target, user_id=user_id, person_id=person_id,
+        language=language, place=zone, on=on,
+    )
+    zone_name = "Home" if zone == HOME_ZONE else scheduler.zone_state(zone)
+    event = f"arrives at {zone_name}" if on == ON_ARRIVE else f"leaves {zone_name}"
+    note = ""
+    if on == ON_ARRIVE and where.casefold() == scheduler.zone_state(zone).casefold():
+        note = f" ({who} is there now, so it comes the next time they arrive.)"
+    elif on == ON_LEAVE and where.casefold() != scheduler.zone_state(zone).casefold():
+        note = f" ({who} is not there now, so it comes after they next get there and leave.)"
+    for_whom = f" for {for_name}" if for_name else ""
+    return f"Reminder set{for_whom} for when {who} {event}: {text}.{note}"
+
+
 def _on_the_weekday_said(due, now, arguments, user_message, in_minutes, repeat):
     """The weekday the user named wins over the model's day, as for calendar
     events (a walk said for Saturday was put on Friday, 2026-11-12).
@@ -356,6 +472,13 @@ def claims_schedule_changed(reply: str) -> bool:
     return _matches_any_language("schedule_changed_claim", reply) and _matches_any_language(
         "schedule_thing", reply
     )
+
+
+def claims_schedule_set(reply: str) -> bool:
+    """True when a reply says a reminder or alarm was set, or that the
+    assistant will remind: "I'll remind you when you get home." with nothing
+    set was stored in the diary as a reminder that never came (2026-12-07)."""
+    return _matches_any_language("schedule_set_claim", reply)
 
 
 def _same_scheduled_thing(old, new) -> bool:

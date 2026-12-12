@@ -119,6 +119,31 @@ def phones_of(hass: HomeAssistant, person_id: str) -> list[Phone]:
     return phones
 
 
+def phone_notify_service(hass: HomeAssistant, device_id: str | None) -> str | None:
+    """The notify service of a Companion-app device (``mobile_app_<name>``),
+    or None when the device is not a phone with one."""
+    if not device_id:
+        return None
+    from homeassistant.helpers import device_registry as dr  # noqa: PLC0415
+
+    device = dr.async_get(hass).async_get(device_id)
+    if device is None:
+        return None
+    # A device belongs to one config entry since 2026.12; reading the old
+    # set there logs a deprecation warning, and it goes in 2027.10.
+    single = getattr(device, "config_entry_id", None)
+    entry_ids = [single] if single else list(getattr(device, "config_entries", ()) or ())
+    for entry_id in entry_ids:
+        config = hass.config_entries.async_get_entry(entry_id)
+        if config is None or config.domain != "mobile_app":
+            continue
+        device_name = str(config.data.get("device_name") or "")
+        service = f"mobile_app_{slugify(device_name)}"
+        if device_name and hass.services.has_service("notify", service):
+            return service
+    return None
+
+
 def people_with_phones(hass: HomeAssistant) -> dict[str, str]:
     """person_id → friendly name, for every person with a ringable phone."""
     return {

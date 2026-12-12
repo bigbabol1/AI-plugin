@@ -114,6 +114,163 @@ async def test_reply_waits_for_the_line_to_finish() -> None:
     assert events.index("said") < events.index("reply")
 
 
+# ── a slow model, and the delay and wording from the options ────────────────
+
+
+def _slow_model_orch(model_seconds: float, tool_names=(), options=None):
+    """The model answers after ``model_seconds``: with ``tool_names`` first
+    as tool calls, then with the final text."""
+    orch, events = _orch(list(tool_names), tool_seconds=0.0)
+    if options is not None:
+        orch._entry = SimpleNamespace(options=options)
+    replies = []
+    if tool_names:
+        calls = [_call(n) for n in tool_names]
+        replies.append(SimpleNamespace(has_tool_calls=True, tool_calls=calls, reply_text=lambda: ""))
+    replies.append(SimpleNamespace(has_tool_calls=False, tool_calls=[], reply_text=lambda: "Done."))
+    seq = iter(replies)
+
+    async def _chat(*a, **kw):
+        await asyncio.sleep(model_seconds)
+        events.append("model")
+        return next(seq)
+
+    orch._provider = MagicMock()
+    orch._provider.async_chat = _chat
+    return orch, events
+
+
+async def _loop_say(orch, events, voice_mode=True, gate=None):
+    """Like _loop, but records custom wording and leaves the delay to the
+    options (the default constant stays patched short)."""
+    async def _say(hass, device_id, key, text=None):
+        events.append(f"say {key} {text}")
+        await asyncio.sleep(0.05)
+        events.append("said")
+        return True
+
+    with patch.object(core, "TOOL_WAIT_LINE_DELAY_S", 0.02), patch.object(
+        satellite_speech, "async_say", _say
+    ):
+        reply, _ = await orch._tool_loop(
+            [{"role": "user", "content": "q"}], [], voice_mode=voice_mode,
+            device_id="sat1", language="en", gate=gate,
+        )
+    events.append("reply")
+    return reply
+
+
+async def test_slow_model_says_the_line_once() -> None:
+    orch, events = _slow_model_orch(0.1)
+    assert await _loop_say(orch, events) == "Done."
+    assert events.count("say tool_wait None") == 1
+    assert events.index("said") < events.index("reply")
+
+
+async def test_fast_model_says_nothing() -> None:
+    orch, events = _slow_model_orch(0.0)
+    await _loop_say(orch, events)
+    assert not any(e.startswith("say") for e in events)
+
+
+async def test_slow_model_on_a_text_turn_says_nothing() -> None:
+    orch, events = _slow_model_orch(0.1)
+    await _loop_say(orch, events, voice_mode=False)
+    assert not any(e.startswith("say") for e in events)
+
+
+async def test_slow_model_then_slow_lookup_still_one_line() -> None:
+    orch, events = _slow_model_orch(0.1, tool_names=["web_search"])
+
+    async def _dispatch(name, *a, **kw):
+        await asyncio.sleep(0.1)
+        events.append(f"tool {name}")
+        return "result"
+
+    orch._dispatch_tool = _dispatch
+    await _loop_say(orch, events)
+    assert sum(e.startswith("say") for e in events) == 1
+
+
+async def test_streamed_text_before_the_delay_cancels_the_line() -> None:
+    """An answer that already started streaming is never talked over."""
+    orch, events = _slow_model_orch(0.0)
+    spoken: list[str] = []
+    gate = core._DeltaGate(spoken.append, voice_mode=True)
+
+    async def _stream(messages, tools, on_delta=None, **kw):
+        on_delta("Sure")
+        await asyncio.sleep(0.1)
+        on_delta(", it is done.")
+        events.append("model")
+        return SimpleNamespace(has_tool_calls=False, tool_calls=[], reply_text=lambda: "Sure, it is done.")
+
+    orch._provider.async_chat_stream = _stream
+    await _loop_say(orch, events, gate=gate)
+    assert not any(e.startswith("say") for e in events)
+
+
+async def test_scheduled_command_says_nothing() -> None:
+    """A command that comes due later has nobody waiting at the satellite."""
+    orch, events = _slow_model_orch(0.1)
+    token = core._IN_SCHEDULED_RUN.set(True)
+    try:
+        await _loop_say(orch, events)
+    finally:
+        core._IN_SCHEDULED_RUN.reset(token)
+    assert not any(e.startswith("say") for e in events)
+
+
+async def test_delay_from_the_options() -> None:
+    orch, events = _slow_model_orch(0.1, options={"wait_line_delay": 5})
+    await _loop_say(orch, events)
+    assert not any(e.startswith("say") for e in events)
+
+
+async def test_delay_zero_turns_the_line_off() -> None:
+    orch, events = _slow_model_orch(0.1, options={"wait_line_delay": 0})
+    await _loop_say(orch, events)
+    assert not any(e.startswith("say") for e in events)
+
+    orch, events = _orch(["web_search"], tool_seconds=0.1)
+    orch._entry = SimpleNamespace(options={"wait_line_delay": 0})
+    await _loop_say(orch, events)
+    assert not any(e.startswith("say") for e in events)
+
+
+async def test_own_wording_is_said() -> None:
+    orch, events = _slow_model_orch(
+        0.1, options={"wait_line_delay": 0.02, "wait_line_text": "  Hang on,   checking. "}
+    )
+    await _loop_say(orch, events)
+    assert "say tool_wait Hang on, checking." in events
+
+
+def test_option_readers() -> None:
+    from custom_components.ai_plugin.option_values import wait_line_delay, wait_line_text
+
+    assert wait_line_delay({}) == 2.0
+    assert wait_line_delay({"wait_line_delay": 0}) == 0
+    assert wait_line_delay({"wait_line_delay": 3.5}) == 3.5
+    assert wait_line_delay({"wait_line_delay": "4"}) == 4.0
+    assert wait_line_delay({"wait_line_delay": 99}) == 10.0
+    assert wait_line_delay({"wait_line_delay": -1}) == 2.0
+    assert wait_line_delay({"wait_line_delay": "soon"}) == 2.0
+    assert wait_line_delay({"wait_line_delay": True}) == 2.0
+    assert wait_line_text({}) is None
+    assert wait_line_text({"wait_line_text": "   "}) is None
+    assert wait_line_text({"wait_line_text": 5}) is None
+    assert wait_line_text({"wait_line_text": " One  sec "}) == "One sec"
+
+
+async def test_own_text_replaces_the_translated_line(speech, monkeypatch) -> None:
+    said = []
+    monkeypatch.setattr(satellite_speech, "speech_url", lambda h, t, p: said.append(t) or "/u")
+    monkeypatch.setattr(satellite_speech, "mic2mp_for", lambda h, s: SimpleNamespace())
+    await satellite_speech.async_say(speech, "dev", "tool_wait", "Moment, ich schaue nach.")
+    assert said == ["Moment, ich schaue nach."]
+
+
 # ── where the line is played ─────────────────────────────────────────────────
 
 

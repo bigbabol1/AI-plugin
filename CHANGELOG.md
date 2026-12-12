@@ -4,6 +4,174 @@ All notable changes to AI Plugin are documented in this file.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## v1.6.0
+
+### Heads-up when updating
+
+- **Conversations are now stored between restarts.** Their recent text is written to Home
+  Assistant's storage folder (like the diary notes) so a conversation goes on after a
+  settings save or a restart; one idle for 6 hours is dropped (see Added).
+- **"One second." can now also play while the model thinks**, not only during a web
+  look-up: on a voice satellite, when the model has not answered after 2 seconds (see
+  Added). To keep the old behaviour as far as possible raise *Wait line after (seconds)*,
+  or set it to 0 to switch the line off.
+
+### Added
+
+- **A Timers card on the sidebar page.** Voice timers have no entity in Home Assistant, so
+  nothing showed them. The card lists every running and paused timer, soonest first, with
+  its time left counting down, what it was set for, its satellite and room, and buttons to
+  pause, resume or cancel it. Every user sees it.
+- **The wait line can be set in the options, and also covers a slow model.** "One second."
+  played only when a web look-up was still running after 2 seconds. It now also plays when
+  the model itself has not answered after that long, which is when a voice question
+  otherwise meets silence. Two Advanced options set it: *Wait line after (seconds)*
+  (default 2, 0 turns the line off) and *Wait line wording* (empty keeps the translated
+  line). It is still said at most once per turn, never on typed requests or on a command
+  that comes due later, and never once the answer has started to be spoken. Thanks to
+  Isaac Finnegan for the idea (#6).
+- **Conversations go on after a settings save or a restart.** Saving the plugin's settings
+  or restarting Home Assistant started every conversation over, so "put the ingredients on
+  the list" after a recipe found no recipe. What a conversation needs to go on (its history,
+  the device it last acted on, which conversation each satellite is in, and turns not yet
+  written into the diary) is now stored a few seconds after each turn and when the plugin
+  unloads, and picked up again after. Only living conversations are kept: one idle for 6
+  hours is dropped, and a satellite finds its conversation again within the time set under
+  *Remember a satellite's conversation*. The text is stored in Home Assistant's own storage
+  folder, like the diary notes.
+- **Reminders for arriving or leaving.** "Remind me to pack my bag when I get home" or
+  "Erinnere mich daran, Milch zu kaufen, wenn ich die Arbeit verlasse" now set a reminder
+  that comes when that person's location in Home Assistant changes to arriving at or leaving
+  the place: home, or any zone by its name. It goes to their phone, and arriving home is
+  also said on the satellite where it was set. It comes once, survives restarts, shows in
+  "what reminders do I have" and the Memory tab, and lapses unused after 30 days. A place
+  that is not a zone, or a person whose location is unknown, gets a clear "not set".
+- **New to-do lists by voice.** "Make a hardware store list with screws and glue" creates a
+  new list (a Local To-do list, as if added under Settings), shows it to Assist so it can be
+  filled, read and ticked off by voice from then on, and puts the items on it. A list that
+  already has that name is used instead of making a second one, but only if it is exposed
+  to Assist; a list kept from Assist is never written to. Lists are never deleted by
+  voice. It can be switched off under Configure -> Tools (*New lists*).
+- **The voice prompt can be re-sent while nobody talks**, for model servers that forget it
+  after a while or when another app uses the same model, so the next voice question would
+  wait for the whole prompt again. The Advanced option *Re-send the voice prompt
+  periodically* (off by default) sends it again every 10 minutes (*Re-send every
+  (seconds)*, 60 to 900), as one request with a one-word reply that any voice turn stops.
+  Only servers the read-in setting covers get it. On Ollama it also keeps the model loaded,
+  and the interval is shortened to end a minute before *Ollama keep-alive* would unload the
+  model (5 minutes when empty); with a keep-alive under two minutes nothing is sent. Ported
+  from Isaac Finnegan's #7.
+
+### Changed
+
+- **Shorter setting descriptions.** Every description in the setup and options dialogs
+  (and the sidebar page, which shows the same text) is now one or two sentences; the longest
+  were over 600 characters.
+
+### Fixed
+
+- **The diary no longer keeps the weather, news or what's on this weekend.** Such notes were
+  recalled weeks later as if still true. The note writer now leaves out the weather and anything
+  true for only a few days (news, current events, today's or this weekend's events, traffic,
+  the state of the home), and a note about the weather is dropped in code whatever the model
+  writes. A note that holds only until a known date (an event, an offer, a plan) carries that
+  date: from the day after, it is no longer recalled and the daily clean-up removes it.
+
+- **"How much longer is the printer going?" reads the printer, not the timers.** The model
+  takes such a question for a timer and asks the timer tool with the device as the name. When
+  no timer has that name, the tool now looks for an exposed sensor of that device holding a
+  remaining time or an end time (matched on its name, aliases or device name; "printer" also
+  finds "printing") and answers with it, instead of "no timers are running".
+
+- **A spoken request starting with "Calculate" or "Explain" is no longer dropped as
+  talk in the room.** Requests that start with calculate, explain, convert, translate,
+  compare and similar words (German berechne, erklär, übersetze, ...) count as said to the
+  assistant. And a turn dropped as talk that is said again on the same satellite within two
+  minutes is kept: talk in the room does not repeat itself.
+
+- **Home Assistant's Assist-only MCP address no longer doubles its tools.** Home Assistant
+  also serves its MCP tools at `/api/mcp/assist`. Set up as an MCP server, that address ran
+  next to the built-in Home Assistant tools, so the model saw every tool twice. It now counts
+  as Home Assistant's own server, like `/api/mcp`; another API's address (`/api/mcp/<api
+  id>`) stays a server of its own. Spotted in Gremkos' fork.
+- **"Move the music here" no longer answers "nothing is playing" while music plays.** The
+  model answered from its own conversation, without looking, when the music had been
+  started from another satellite. A plain request to move the music ("Move the music here",
+  "Move the music to the bathroom", "Verschieb die Musik hierher", "Can the music follow me in
+  here?", and the same in the other languages) is now carried out without the model: the
+  plugin finds what is playing in any room and moves it. On a satellite the music moving is
+  the answer; typed, it says where it went, and "nothing is playing", "already playing
+  there" and "no speaker there" are said plainly. Other wordings still go to the model,
+  which is now told to always check, and a move with no room named goes to the satellite's
+  own room.
+- **Several items put on a list at once count as added when any of them went on.** The
+  result of each tool call now records whether it worked, instead of every check reading it
+  from the text; for a list write of several items the joined text began with the first
+  item's result, so one failed first item made the whole write look failed.
+- **"I've created the list" is checked too.** A reply saying a list was created, or that
+  things were put on a list ("I've put them on the list", "Ich habe die Liste angelegt"),
+  while no list was written now counts as a false claim like "I've added". All 7 languages.
+- **A false "done" no longer costs the whole answer.** When a reply claimed something that
+  did not happen (a light switched, a message sent, a fact saved, a reminder set), the whole
+  reply was replaced with the error line, so an explanation, a joke or a recipe asked for in
+  the same breath was lost, and a satellite spoke half of it before the error. Now only the
+  sentence with the false claim goes and the error line follows the rest. A reply that was
+  nothing but the claim (or "Okay." and the claim) still gets the error line alone.
+- **"Give me a recipe and put the ingredients on the list" keeps the recipe.** The model
+  answered with the recipe and "I've added the ingredients" but added nothing, and the
+  check for false claims then replaced the whole answer, recipe included, with "I couldn't
+  carry that out". A request to put things on a list that wrote nothing now gets one more
+  try at the list write; if that fails too, the recipe stays and the reply says plainly
+  that nothing was added. When the retry does add them, the reply names the list they
+  really went to, instead of the first answer's guess (which said "the shopping list" for
+  the cookie baking list). Items the model sends as a list ("1 cup butter, softened") are
+  no longer split at their commas, and the new-list tool now reports success the way the
+  other tools do, so a true "I've added them" after it is never taken for a false claim.
+- **Long list requests are no longer dropped as talk in the room.** "Adds the required
+  ingredients for the Christmas Butter Cookie recipe to the cookie baking list" (speech-to-text
+  heard "Add" as "Adds") was ignored as overheard talk: the filter did not know "adds" or
+  "create" as the start of a request, and knew only the shopping list by name. Requests now
+  also count when they start with create, adds, puts, sets, turns or plays (German: erstell,
+  leg), or mention any list (German: any word ending in -liste).
+- **Old notes no longer answer questions about the weather.** The notes from earlier
+  conversations told the model to answer from a note whenever one answered the question,
+  so "Wie wird das Wetter am Wochenende?" got a past weekend's forecast from a diary note,
+  without looking at the weather. Notes now count only for what was said then: weather,
+  the time, the state of the home, prices and news are always looked up. Asking again about
+  a recommendation, a recipe or an explanation still answers from the note.
+- **No more "I'll remind you" when nothing was set.** Asked for a reminder it could not
+  set ("when I arrive home", before the change above), the model answered as if it had,
+  and the diary even kept it as a note, but nothing ever came. A reply that says a reminder
+  or alarm was set, or that the assistant will remind, while no reminder or alarm was made
+  is now replaced with "I couldn't set that, so there is no reminder." (all 7 languages).
+- **The AI Task entity has a name again.** It belonged to no device, and since it takes its
+  name from its device, Home Assistant listed it with no name at all. It now sits on the
+  agent's device next to the conversation agent and sensors. Spotted in Gremkos' fork.
+- **A request from a phone is no longer taken for talk in the room.** The filter for speech
+  heard after a false wake also ran on the Companion app, which has no wake word, and dropped
+  "Message Sam. I'll be there in 40 minutes." without a reply. It now runs on satellites only,
+  and messages are recognised as said to the assistant on satellites too: a turn that starts
+  with message, text, write, email, ask, inform, notify or ping, or that says "let Sam know"
+  or "message" (German: schreib, schick, sende, frag, gib, lass, informiere, benachrichtige,
+  or "Nachricht" or "Bescheid" anywhere).
+- **Diary notes of an unrecognised voice no longer guess a name.** A conversation in which
+  voice ID did not recognise every turn belongs to nobody, and its notes are shown to
+  everyone. The note writer still named a person in them ("Anna was informed about today's
+  news"), copying the earlier notes it reads. It is now told not to, and a note that still
+  starts with the name of someone in the home says "the person" instead.
+- **Timers on Home Assistant 2026.12.** 2026.12 replaced the timer manager's methods with
+  coroutines, so cancelling, pausing, resuming and changing the time of a timer by voice
+  failed in announce mode. It also keeps a timer that a satellite with a timer list starts
+  (announce mode off, the default) in that list, where the timer tools did not look: "how
+  long is left?" answered that no timer was running. Both places are read now, on old and
+  new versions alike.
+- **A timer set on a phone rang nowhere.** In announce mode Home Assistant accepts a timer
+  from the Companion app, which has no speaker for the announcement, so it ran out in
+  silence; with announce mode off it was refused. A phone's timer now always goes the
+  announce-mode way and arrives on that phone as a notification, and is also announced on
+  the speaker chosen under the new Advanced option *Speaker for timers set on a phone* (a
+  satellite or a media player).
+
 ## v1.5.0
 
 ### Heads-up when updating

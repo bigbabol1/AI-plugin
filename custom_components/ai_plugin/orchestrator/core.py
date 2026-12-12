@@ -28,6 +28,7 @@ import logging
 import re
 import time
 from datetime import date as _date, datetime, timedelta, timezone
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
@@ -39,6 +40,9 @@ from homeassistant.helpers import (
 )
 
 from ..const import (
+    CONF_TOOL_MOVE_MUSIC,
+    CONF_TOOL_LISTS,
+    CONF_WAIT_LINE_DELAY,
     CONF_CONTEXT_WINDOW,
     CONF_DIARY_DAYS,
     CONF_DIARY_ENABLED,
@@ -67,16 +71,25 @@ from ..const import (
     features_off,
     tools_off,
 )
+from ..tools.lists import CREATE_LIST_SCHEMA, CREATE_LIST_TOOL, async_create_list
+from ..option_values import wait_line_delay, wait_line_text
 from ..context_manager import ContextManager
 from ..diary import BLOCK_MARKER as DIARY_MARKER, format_block as format_diary_block
-from ..diary.writer import build_prompt as diary_prompt, parse_notes as diary_notes
+from ..diary.writer import (
+    about_weather as diary_about_weather,
+    build_prompt as diary_prompt,
+    parse_dated_notes as diary_notes,
+    unname as diary_unname,
+)
 from ..exceptions import BackendUnreachable, TurnOverheard
 from ..i18n import L, SUPPORTED_LANGS
+from ..providers import OK_KEY, ToolResult, result_ok, tool_ok
 from ..providers.openai_compat import OpenAICompatProvider
 from ..shortcuts import (
     async_try_action_shortcut,
     async_try_domain_sweep_shortcut,
     async_try_media_shortcut,
+    match_move_music,
     try_shortcut,
 )
 from ..shortcuts.farewell import try_farewell
@@ -107,6 +120,7 @@ from ..scheduler import (
     async_call_tool as async_call_scheduler_tool,
     async_drop_replaced,
     claims_schedule_changed,
+    claims_schedule_set,
     names_later_time,
 )
 from ..tools.calendar_events import (
@@ -156,6 +170,7 @@ from .station_answer import as_station_request
 from .grounding import (
     _TIMER_WRITE_TOOL_NAMES,
     _ACTUATOR_TOOL_NAMES,
+    _LIST_ADD_TOOL_NAMES,
     _MISS_RESULT_PATTERNS,
     _any_actuator_call,
     _any_actuator_success,
@@ -167,6 +182,11 @@ from .grounding import (
     claims_action_done,
     claims_message_sent,
     _any_tool_call,
+    _list_write_landed,
+    asks_to_add_to_list,
+    keep_or_replace,
+    without_claims,
+    written_list_name,
     _any_unobservable_action,
     _get_entity_missed,
     _is_action_command,
@@ -415,6 +435,7 @@ def _claim_a_check_may_replace(sentence: str) -> bool:
         or claims_message_sent(sentence)
         or claims_action_done(sentence)
         or claims_schedule_changed(sentence)
+        or claims_schedule_set(sentence)
     )
 
 
@@ -583,6 +604,8 @@ class Orchestrator(
             tool_schemas = [VOICE_ENROLL_SCHEMA, *tool_schemas]
         if self._can_ring_phones():
             tool_schemas = [RING_PHONE_SCHEMA, *tool_schemas]
+        if getattr(self, "_hass", None) is not None and self._feature_on(CONF_TOOL_LISTS):
+            tool_schemas = [CREATE_LIST_SCHEMA, *tool_schemas]
         if self._ha_local is not None:
             ha_schemas = self._ha_local.get_schemas()
             if self._prune_schemas:
@@ -647,6 +670,37 @@ class Orchestrator(
         overheard_suspect: bool = False,
     ) -> str:
         """Process a user message and return the assistant's reply.
+
+        The whole turn counts as running (see _turn_begin) from its first
+        line, so a prompt read-in never starts or goes on during it.
+        """
+        self._turn_begin()
+        try:
+            return await self._process_turn(
+                message,
+                conversation_id,
+                language,
+                device_id,
+                user_id,
+                on_delta,
+                sentence_trigger=sentence_trigger,
+                overheard_suspect=overheard_suspect,
+            )
+        finally:
+            self._turn_end()
+
+    async def _process_turn(
+        self,
+        message: str,
+        conversation_id: str,
+        language: str,
+        device_id: str | None = None,
+        user_id: str | None = None,
+        on_delta=None,
+        sentence_trigger=None,
+        overheard_suspect: bool = False,
+    ) -> str:
+        """The turn itself; see async_process.
 
         Args:
             message: The user's text input.
@@ -914,6 +968,13 @@ class Orchestrator(
             except Exception:  # noqa: BLE001
                 _LOGGER.debug("AI Plugin: media shortcut raised", exc_info=True)
                 media_result = None
+            moved = None if later else await self._move_music_shortcut(
+                message, device_id, lang, on_satellite
+            )
+            if moved is not None:
+                _LOGGER.info("AI Plugin: move-music shortcut hit for conv=%s", conversation_id)
+                await self._context_mgr.add_turn(conversation_id, "assistant", moved)
+                return moved
             if media_result is not None:
                 handled, media_reply = media_result
                 if handled:
@@ -1345,6 +1406,9 @@ class Orchestrator(
             if (
                 tool_schemas
                 and _is_action_command(message)
+                # A list request has its own retry below (5f), with the list
+                # tools and an instruction about lists, not about lights.
+                and not asks_to_add_to_list(message)
                 and not _any_actuator_call(tool_msgs)
                 and not self._brought_tool_ran(tool_msgs)
                 # Only schedule_action can do it later, and it is switched off.
@@ -1408,10 +1472,69 @@ class Orchestrator(
                             "notice",
                             message[:80], (reply5 or reply)[:120],
                         )
-                        reply = L.template("err_action_failed", lang)
+                        reply = keep_or_replace(
+                            reply5 or reply, _is_action_promise,
+                            L.template("err_action_failed", lang),
+                        )
                 except Exception:  # noqa: BLE001
                     _LOGGER.exception(
                         "AI Plugin: action-command grounding retry failed — keeping original reply"
+                    )
+
+            # 5f. List-write grounding verifier: "Give me a recipe for Christmas
+            # butter cookies and put the ingredients on the cookie baking list"
+            # got the recipe and "I've added the ingredients" with no tool
+            # call, and the claim check then replaced the whole reply, recipe
+            # and all, with an error (2026-12-09). Ask once more for the list
+            # write itself; the model has its own reply to take the items from.
+            list_tools = [
+                t for t in (tool_schemas or [])
+                if t.get("function", {}).get("name") in _LIST_ADD_TOOL_NAMES
+            ]
+            if (
+                list_tools
+                and asks_to_add_to_list(message)
+                and not _list_write_landed(tool_msgs)
+                and not self._brought_tool_ran(tool_msgs)
+            ):
+                fired.append("list_retry")
+                _LOGGER.info(
+                    "AI Plugin: list grounding retry — %r had no list write", message[:80]
+                )
+                messages.append({"role": "assistant", "content": reply or ""})
+                messages.append({
+                    "role": "system",
+                    "content": (
+                        "CRITICAL: The user asked to put things on a to-do list "
+                        f"({message!r}), but no tool was called, so nothing was "
+                        "added. CALL HassListAddItem now: name is the list, item is "
+                        "the items, separated by commas. Call the tool; do not "
+                        "answer in text."
+                    ),
+                })
+                try:
+                    reply6, tool_msgs6 = await self._tool_loop(
+                        messages, list_tools, user_id, voice_mode, message,
+                        device_id=device_id, language=language,
+                    )
+                except Exception:  # noqa: BLE001
+                    _LOGGER.exception("AI Plugin: list grounding retry failed")
+                    reply6, tool_msgs6 = "", []
+                # The first reply's "I've added them" was a guess made before
+                # anything was added (it named the shopping list for the cookie
+                # baking list, 2026-12-09); the rest of it, the recipe, stays.
+                if _list_write_landed(tool_msgs6):
+                    tool_msgs = tool_msgs + tool_msgs6
+                    name = written_list_name(tool_msgs6)
+                    confirm = (
+                        L.template("list_added", lang, label=name) if name else (reply6 or "")
+                    )
+                    reply = f"{without_claims(reply)}\n\n{confirm}".strip()
+                else:
+                    fired.append("list_not_added")
+                    reply = keep_or_replace(
+                        reply, claims_action_done, L.template("list_not_added", lang),
+                        claim_needed=False,
                     )
 
             # 6. Append tool call/result messages then the assistant reply to history.
@@ -1477,11 +1600,15 @@ class Orchestrator(
                     "AI Plugin: reply claimed a fact was saved, but none was: %r",
                     stored_reply[:120],
                 )
-                stored_reply = reply = L.template(
-                    "remember_not_saved"
-                    if self._memory is not None
-                    else "remember_not_saved_short",
-                    lang,
+                stored_reply = reply = keep_or_replace(
+                    stored_reply,
+                    claims_saved,
+                    L.template(
+                        "remember_not_saved"
+                        if self._memory is not None
+                        else "remember_not_saved_short",
+                        lang,
+                    ),
                 )
             if _claims_unsent_message(message, stored_reply, tool_msgs):
                 fired.append("sent_claim")
@@ -1489,7 +1616,9 @@ class Orchestrator(
                     "AI Plugin: reply claimed a message went out, but none did: %r",
                     stored_reply[:120],
                 )
-                stored_reply = reply = L.template("message_not_sent", lang)
+                stored_reply = reply = keep_or_replace(
+                    stored_reply, claims_message_sent, L.template("message_not_sent", lang)
+                )
             if _claims_undone_action(message, stored_reply, tool_msgs):
                 fired.append("action_claim")
                 _LOGGER.info(
@@ -1499,29 +1628,38 @@ class Orchestrator(
                 # "Name the device or the room" made no sense for a calendar
                 # entry that was not found: the event is named in English and
                 # the request was German (replay 3 of 3, 2026-11-10).
-                stored_reply = reply = L.template(
-                    "calendar_not_removed"
-                    if _any_tool_call(tool_msgs, CALENDAR_REMOVE_TOOL)
-                    else "err_action_failed",
-                    lang,
+                stored_reply = reply = keep_or_replace(
+                    stored_reply,
+                    claims_action_done,
+                    L.template(
+                        "calendar_not_removed"
+                        if _any_tool_call(tool_msgs, CALENDAR_REMOVE_TOOL)
+                        else "err_action_failed",
+                        lang,
+                    ),
                 )
             # What the jobs did this turn decides, not which tools were called:
             # a refused call changes nothing either.
             if jobs_before is not None:
                 if {job.id for job in self._scheduler.jobs()} == jobs_before:
-                    if claims_schedule_changed(stored_reply) and not self._brought_tool_ran(
-                        tool_msgs
+                    changed = claims_schedule_changed(stored_reply)
+                    if (changed or claims_schedule_set(stored_reply)) and not (
+                        self._brought_tool_ran(tool_msgs)
                     ):
                         fired.append("schedule_claim")
                         _LOGGER.info(
                             "AI Plugin: reply claimed a schedule change, but none was made: %r",
                             stored_reply[:120],
                         )
-                        stored_reply = reply = L.template(
-                            "schedule_not_changed"
-                            if self._feature_on(CONF_TOOL_ALARMS)
-                            else "schedule_switched_off",
-                            lang,
+                        stored_reply = reply = keep_or_replace(
+                            stored_reply,
+                            lambda s: claims_schedule_changed(s) or claims_schedule_set(s),
+                            L.template(
+                                ("schedule_not_changed" if changed else "schedule_not_set")
+                                if self._feature_on(CONF_TOOL_ALARMS)
+                                else "schedule_switched_off",
+                                lang,
+                            ),
                         )
                 else:
                     try:
@@ -1703,14 +1841,16 @@ class Orchestrator(
         language: str | None = None,
         gate: "_DeltaGate | None" = None,
     ) -> tuple[str, list[dict]]:
-        """Run the tool loop; on a voice turn whose look-up is slow, the
-        satellite first says "one second".
+        """Run the tool loop; on a voice turn that is slow, the satellite
+        first says "one second".
 
-        The line starts when a look-up tool is still running after
-        TOOL_WAIT_LINE_DELAY_S, so quick tools (time, calculator) never
-        trigger it. The reply is held until the line has played: otherwise
-        the answer would talk over it, and the follow-up microphone would
-        take the end of the line for the end of the answer.
+        The line starts when the model or a look-up tool is still busy after
+        the wait-line delay (TOOL_WAIT_LINE_DELAY_S unless set in the
+        options; 0 = never), so quick tools (time, calculator) and quick
+        answers never trigger it. It is said at most once per turn. The reply
+        is held until the line has played: otherwise the answer would talk
+        over it, and the follow-up microphone would take the end of the line
+        for the end of the answer.
         """
         wait = _WaitLine()
         try:
@@ -1727,32 +1867,68 @@ class Orchestrator(
                 except Exception:  # noqa: BLE001 — never fail the turn over it
                     pass
 
+    def _wait_line_settings(self) -> tuple[float, str | None]:
+        """(delay in seconds, own wording or None) from the options."""
+        options = getattr(getattr(self, "_entry", None), "options", None)
+        if not isinstance(options, Mapping):
+            return TOOL_WAIT_LINE_DELAY_S, None
+        delay = (
+            wait_line_delay(options)
+            if CONF_WAIT_LINE_DELAY in options
+            else TOOL_WAIT_LINE_DELAY_S
+        )
+        return delay, wait_line_text(options)
+
     def _arm_wait_line(
         self, wait: "_WaitLine", name: str, voice_mode: bool,
         device_id: str | None, gate: "_DeltaGate | None",
     ) -> None:
+        """Arm the line for a tool call; only look-ups get it."""
+        if not self._is_lookup_tool(name):
+            return
+        self._arm_wait(wait, name, voice_mode, device_id, gate)
+
+    def _arm_wait(
+        self, wait: "_WaitLine", what: str, voice_mode: bool,
+        device_id: str | None, gate: "_DeltaGate | None",
+    ) -> None:
+        """Say the wait line if ``what`` is still busy after the delay.
+        Disarm with _disarm_wait once it is done."""
         if (
             wait.task is not None
+            or wait.timer is not None
             or not voice_mode
             or not device_id
             or self._hass is None
-            or not self._is_lookup_tool(name)
+            # A command that came due later: nobody is waiting at the
+            # satellite, so a line out of nowhere would only startle.
+            or _IN_SCHEDULED_RUN.get()
         ):
+            return
+        delay, text = self._wait_line_settings()
+        if delay <= 0:
             return
 
         def _speak() -> None:
             wait.timer = None
             if wait.task is not None:
                 return
-            _LOGGER.debug("AI Plugin: %s is slow — saying the wait line", name)
+            _LOGGER.debug("AI Plugin: %s is slow — saying the wait line", what)
             # The answer must not stream into TTS while the line plays.
             if gate is not None:
                 gate.close()
+            own = {"text": text} if text else {}
             wait.task = self._hass.async_create_task(
-                satellite_speech.async_say(self._hass, device_id, "tool_wait")
+                satellite_speech.async_say(self._hass, device_id, "tool_wait", **own)
             )
 
-        wait.timer = asyncio.get_running_loop().call_later(TOOL_WAIT_LINE_DELAY_S, _speak)
+        wait.timer = asyncio.get_running_loop().call_later(delay, _speak)
+
+    @staticmethod
+    def _disarm_wait(wait: "_WaitLine") -> None:
+        if wait.timer is not None:
+            wait.timer.cancel()
+            wait.timer = None
 
     async def _run_tool_loop(
         self,
@@ -1797,15 +1973,30 @@ class Orchestrator(
                 if action_command and iteration == 0 and not self._reasoning_active()
                 else {}
             )
-            if gate is not None and gate.active:
-                # Drop any unemitted tail from the previous iteration —
-                # prose preceding a tool call is narration, never speech.
-                gate.new_response()
-                response = await self._provider.async_chat_stream(
-                    messages, tool_schemas, on_delta=gate.feed, **cap
-                )
-            else:
-                response = await self._provider.async_chat(messages, tool_schemas, **cap)
+            # A slow model gets the wait line too; the first streamed text
+            # disarms it, so an answer already being spoken is never
+            # talked over.
+            self._arm_wait(wait, "the model", voice_mode, device_id, gate)
+            try:
+                if gate is not None and gate.active:
+                    # Drop any unemitted tail from the previous iteration —
+                    # prose preceding a tool call is narration, never speech.
+                    gate.new_response()
+
+                    def _feed(delta: str, _feed=gate.feed) -> None:
+                        if delta:
+                            self._disarm_wait(wait)
+                        _feed(delta)
+
+                    response = await self._provider.async_chat_stream(
+                        messages, tool_schemas, on_delta=_feed, **cap
+                    )
+                else:
+                    response = await self._provider.async_chat(
+                        messages, tool_schemas, **cap
+                    )
+            finally:
+                self._disarm_wait(wait)
             last_response = response
 
             if not response.has_tool_calls:
@@ -1847,7 +2038,8 @@ class Orchestrator(
                     tool_msg = {
                         "role": "tool",
                         "tool_call_id": call_id,
-                        "content": result,
+                        "content": str(result),
+                        OK_KEY: tool_ok(result),
                     }
                     messages.append(tool_msg)
                     history_messages.append(tool_msg)
@@ -1901,9 +2093,7 @@ class Orchestrator(
                 _LOGGER.debug(
                     "AI Plugin: tool %s took %.2f s", tc.name, time.monotonic() - tool_started
                 )
-                if wait.timer is not None:
-                    wait.timer.cancel()
-                    wait.timer = None
+                self._disarm_wait(wait)
                 if gate is not None and gate.active:
                     # Actuator turns get TTS-suppressed; get_entity misses
                     # trigger a reply-replacing verifier. Either way the
@@ -2030,7 +2220,7 @@ class Orchestrator(
         result = await async_broadcast(
             hass, {"message": message}, language=lang, device_id=device_id
         )
-        if result.startswith("["):
+        if not result_ok(result):
             _LOGGER.info("AI Plugin: broadcast of the answer failed: %s", result)
             return L.template("broadcast_failed", lang)
         return L.template("broadcast_sent", lang)
@@ -2117,10 +2307,51 @@ class Orchestrator(
             device_id=device_id,
             language=lang,
         )
-        if result.startswith("["):
+        if not tool_ok(result):
             _LOGGER.info("AI Plugin: sending the answer failed: %s", result)
             return L.template("message_not_sent", lang)
         return L.template("message_sent_to", lang, name=person, label=message)
+
+    async def _move_music_shortcut(
+        self, message: str, device_id: str | None, lang: str, on_satellite: bool
+    ) -> str | None:
+        """"Move the music here / to the bathroom", without the model.
+
+        The model answered "nothing is playing" from its own conversation,
+        without calling move_music, while another satellite's conversation
+        had started the music in another room. A plain request
+        needs no model: the tool finds what is playing in any room. Returns
+        the reply, or None to leave the turn to the model (no plain request,
+        no room and no "here", an unknown room, or another failure).
+        """
+        if (
+            getattr(self, "_ha_local", None) is None
+            or not self._feature_on(CONF_TOOL_MOVE_MUSIC)
+        ):
+            return None
+        area = match_move_music(message)
+        if area is None or (not area and not moves_here(message)):
+            return None
+        try:
+            result = await self._ha_local.move_music(area, device_id)
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("AI Plugin: move-music shortcut failed", exc_info=True)
+            return None
+        room = area or self._ha_local._satellite_area_name(device_id) or ""
+        if str(result).startswith("OK"):
+            # Like the other media shortcuts: on a satellite the music moving
+            # is the answer.
+            return "" if on_satellite else L.template("music_moved", lang, label=room)
+        if str(result).startswith("[Nothing is playing"):
+            return L.template("music_nothing_to_move", lang)
+        for prefix, key in (
+            ("[It is already playing in ", "music_already_there"),
+            ("[No speaker in ", "music_no_speaker"),
+        ):
+            if str(result).startswith(prefix):
+                name = str(result)[len(prefix):].split(".")[0]
+                return L.template(key, lang, label=name)
+        return None
 
     def _move_destination(self, area: str, user_message: str, device_id: str | None) -> str:
         """The satellite's room for "move the music here", else the room as sent.
@@ -2219,12 +2450,14 @@ class Orchestrator(
                 language=language,
                 user_message=user_message,
                 available_tools=available_tools,
-                announce_agent_id=self._timer_announce_agent_id(),
+                announce_agent_id=self._timer_announce_agent_id(device_id),
             )
         if name == VOICE_ENROLL_TOOL and self._voice_id is not None:
             return self._start_voice_enrollment(arguments, device_id, language)
         if builtin and name == RING_PHONE_TOOL and self._can_ring_phones():
             return await self._ring_phone_tool(arguments, user_id, device_id, language)
+        if builtin and name == CREATE_LIST_TOOL and getattr(self, "_hass", None) is not None:
+            return await async_create_list(self._hass, arguments)
         # A command that has come due is carried out now; putting it off again
         # could go on forever. The tool list stays the same: a different one
         # would make the next voice turn read the whole prompt in again (7-8 s).
@@ -2333,19 +2566,24 @@ class Orchestrator(
             if name == "HassListAddItem":
                 items = split_list_items(arguments.get("item"))
                 if len(items) > 1:
-                    # One entry per item, so each can be ticked off alone.
-                    return "\n".join([
+                    # One entry per item, so each can be ticked off alone. It
+                    # worked if any item went on: the joined text starts with
+                    # the first item's result only.
+                    parts = [
                         await self._mcp.call_tool(
                             name, {**arguments, "item": one},
                             device_id=device_id, user_id=user_id,
                         )
                         for one in items
-                    ])
+                    ]
+                    return ToolResult(
+                        "\n".join(parts), ok=any(result_ok(p) for p in parts)
+                    )
             arguments = widen_cover_classes(name, arguments)
             result = await self._mcp.call_tool(
                 name, arguments, device_id=device_id, user_id=user_id
             )
-            if result.lstrip().startswith("[") and set(
+            if not result_ok(result) and set(
                 arguments.get("device_class") or ()
             ) & WINDOW_COVERINGS:
                 fallback = await self._cover_fallback(name, arguments, device_id)
@@ -2502,7 +2740,8 @@ class Orchestrator(
         state = hass.states.get(owner) if hass is not None and owner else None
         name = state.attributes.get("friendly_name") if state else None
         prompt = diary_prompt(
-            meta["turns"], name, sorted(meta["known"]), meta.get("language") or "en"
+            meta["turns"], name, sorted(meta["known"]), meta.get("language") or "en",
+            today=meta["when"].astimezone(self._local_tz()).date(),
         )
         if prompt is None:
             return
@@ -2511,13 +2750,32 @@ class Orchestrator(
         except Exception as exc:  # noqa: BLE001
             _LOGGER.info("AI Plugin diary: writing notes failed: %s", exc)
             return
-        notes = diary_notes(reply)
+        dated = [(t, u) for t, u in diary_notes(reply) if not diary_about_weather(t)]
+        notes = [t for t, _u in dated]
+        if notes and owner is None:
+            notes = diary_unname(
+                notes, self._household_names(), meta.get("language") or "en"
+            )
         if notes:
             added = await self._diary.async_add(
                 notes, owner=owner, owner_name=name,
                 language=meta.get("language") or "en", when=meta["when"],
+                until=[u for _t, u in dated],
             )
             _LOGGER.info("AI Plugin diary: %d note(s) written", len(added))
+
+    def _household_names(self) -> list[str]:
+        """The full and first names of everyone with a person in Home Assistant."""
+        hass = getattr(self, "_hass", None)
+        if hass is None:
+            return []
+        names: list[str] = []
+        for state in hass.states.async_all("person"):
+            full = str(state.attributes.get("friendly_name") or state.name or "").strip()
+            if full:
+                names.append(full)
+                names.append(full.split()[0])
+        return names
 
     def _local_tz(self):
         from zoneinfo import ZoneInfo  # noqa: PLC0415
@@ -2699,6 +2957,9 @@ class Orchestrator(
 
     async def async_close(self) -> None:
         """Close provider/tool sessions and cancel background work."""
+        # The read-in first, and waited for: its request must be gone before
+        # the session it uses is closed.
+        await self._async_stop_warmup()
         for task in list(getattr(self, "_bg_tasks", ())):
             task.cancel()
         if self._web_search is not None:

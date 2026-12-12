@@ -72,3 +72,20 @@ def test_extract_json_variants() -> None:
     assert _extract_json('{"a": 1}') == {"a": 1}
     assert _extract_json('```json\n{"a": 1}\n```') == {"a": 1}
     assert _extract_json('```\n[1, 2]\n```') == [1, 2]
+
+
+
+def test_task_entity_sits_on_the_agent_device(monkeypatch) -> None:
+    """The entity takes its name from the device; without one it had none."""
+    from custom_components.ai_plugin import ai_task as task_mod
+
+    seen = []
+    monkeypatch.setattr(task_mod, "DeviceInfo", lambda **kw: seen.append(kw) or "dev")
+    monkeypatch.setattr(task_mod.OpenAICompatProvider, "from_options", MagicMock())
+    entry = MagicMock()
+    entry.entry_id = "e1"
+    entry.title = "AI Plugin"
+    entry.options = dict(MOCK_CONFIG_OPTIONS)
+    ent = AIPluginTaskEntity(MagicMock(), entry)
+    assert ent._attr_device_info == "dev"
+    assert seen == [{"identifiers": {("ai_plugin", "e1")}, "name": "AI Plugin"}]

@@ -271,3 +271,31 @@ def owns_job(job: Any, user_id: str | None, persons: dict[str, dict[str, Any]]) 
         return True
     person = getattr(job, "person_id", None)
     return bool(person) and person in own_persons(user_id, persons)
+
+
+# ── voice timers ─────────────────────────────────────────────────────────────
+#
+# Timers set by voice live in Home Assistant's memory only, with no entity, so
+# nothing else in Home Assistant shows them. They belong to a satellite, not
+# to a person: anyone in the house hears them ring and can cancel them by
+# voice, so every user sees and controls them on the page too.
+
+TIMER_ACTIONS = ("cancel", "pause", "resume")
+
+
+def timer_rows(timers: list[Any], device_name) -> list[dict[str, Any]]:
+    """The running and paused timers (timer_store.VoiceTimer) for the page,
+    soonest to ring first, paused ones last."""
+    rows = [
+        {
+            "id": t.id,
+            "name": (t.name or "").strip() or None,
+            "left": t.seconds_left,
+            "total": t.set_for or None,
+            "running": t.is_active,
+            "device": device_name(t.device_id),
+            "area": t.area_name,
+        }
+        for t in timers
+    ]
+    return sorted(rows, key=lambda r: (not r["running"], r["left"]))

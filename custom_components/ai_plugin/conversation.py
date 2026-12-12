@@ -45,6 +45,7 @@ from .const import (
     ends_with_question,
     follow_up_mode,
 )
+from .conversation_store import age_since_saved, diary_meta_from_store, diary_meta_to_store
 from .exceptions import BackendUnreachable, OrchestratorError, TurnOverheard
 from .i18n import L
 from .music_ducking import room_players
@@ -71,6 +72,12 @@ _ECHO_WINDOW_S = 30.0
 # continues that conversation and is never taken for talk in the room:
 # "Just few here." answered the assistant 40 s after its reply (2026-12-04).
 _CONTINUES_TURN_S = 120.0
+# A turn dropped as talk in the room and then said again on the same
+# satellite was meant: talk in the room does not repeat itself word for word.
+# "Calculate the K factor for me for sheet metal bending ..." was dropped
+# twice in 23 s (2026-12-11). Share of words two turns must have in common.
+_REPEAT_WINDOW_S = 120.0
+_REPEAT_MIN_SHARED = 0.6
 _ECHO_HISTORY = 3
 
 # Tail-echo window. The mic re-arms as TTS playback ends, so the fragment it
@@ -507,6 +514,24 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
         """True when a turn on this device ended in the last _CONTINUES_TURN_S."""
         last = (getattr(self, "_last_turn_at", None) or {}).get(device_id or "")
         return last is not None and time.monotonic() - last < _CONTINUES_TURN_S
+
+    def _note_dropped_talk(self, device_id: str | None, text: str) -> None:
+        if device_id:
+            self.__dict__.setdefault("_dropped_talk", {})[device_id] = (
+                time.monotonic(), text,
+            )
+
+    def _repeats_dropped_talk(self, device_id: str | None, text: str) -> bool:
+        """True when this turn says again what was just dropped as talk in
+        the room on the same satellite."""
+        last = (getattr(self, "_dropped_talk", None) or {}).get(device_id or "")
+        if last is None or time.monotonic() - last[0] >= _REPEAT_WINDOW_S:
+            return False
+        before = {w for w in _WORD_BREAK_RE.split(last[1].lower()) if w}
+        now = {w for w in _WORD_BREAK_RE.split(text.lower()) if w}
+        if not before or not now:
+            return False
+        return len(before & now) / min(len(before), len(now)) >= _REPEAT_MIN_SHARED
 
     def _note_turn(self, device_id: str | None) -> None:
         if device_id:
@@ -1041,13 +1066,19 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
             )
             is_echo = True
         # Talk in the room after a false wake: the TV or people talking to
-        # each other. Only spoken turns: what is typed is meant.
+        # each other. Only on a satellite: what is typed is meant, and a phone
+        # has no wake word to fire by mistake. "Message Sam. I'll be there
+        # in 40 minutes." from the Companion app was dropped (2026-12-07).
         elif (
             user_input.device_id
+            and self._orchestrator.is_voice_device(user_input.device_id)
             and not self._enrollment_active(user_input.device_id)
             and sounds_overheard(
                 user_input.text or "",
                 (user_input.language or "en").split("-")[0].lower(),
+            )
+            and not self._repeats_dropped_talk(
+                user_input.device_id, user_input.text or ""
             )
         ):
             _LOGGER.info(
@@ -1055,6 +1086,7 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                 "%s: %r",
                 user_input.device_id, user_input.text[:80],
             )
+            self._note_dropped_talk(user_input.device_id, user_input.text or "")
             is_echo = True
         # A short turn can be talk in the room too ("Little white flowers on
         # it." after a false wake, 2026-12-05), but a few words cannot be told
@@ -1289,6 +1321,7 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                     user_input.device_id, satellite, reply, delay, history_id
                 )
                 continue_conversation = False
+        self._save_conversations_later()
         return ConversationResult(
             response=intent_response,
             conversation_id=conversation_id,
@@ -1296,12 +1329,93 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
         )
 
     async def async_added_to_hass(self) -> None:
-        """Start keeping the voice prompt read in by the model."""
+        """Pick up the conversations from before a reload or restart, and start
+        keeping the voice prompt read in by the model."""
         await super().async_added_to_hass()
+        try:
+            self._restore_conversations()
+        except Exception:  # noqa: BLE001 — conversations then start afresh
+            _LOGGER.warning("AI Plugin: stored conversations not restored", exc_info=True)
         self._orchestrator.async_start_warmup()
 
     async def async_will_remove_from_hass(self) -> None:
-        """Close provider sessions when the entity is removed."""
+        """Store the conversations, then close provider sessions."""
         for device_id in list(getattr(self, "_follow_up_tasks", {})):
             self._cancel_follow_up(device_id)
+        store = self._conversation_store()
+        if store is not None:
+            try:
+                await store.async_save(self._conversation_snapshot())
+            except Exception:  # noqa: BLE001 — never block the unload on it
+                _LOGGER.warning("AI Plugin: conversations not stored", exc_info=True)
         await self._orchestrator.async_close()
+
+    # ── conversations across a reload or restart (conversation_store) ─────
+
+    def _conversation_store(self):
+        data = getattr(getattr(self, "hass", None), "data", None)
+        if not isinstance(data, dict):
+            return None
+        return (data.get(DOMAIN, {}).get(self._entry.entry_id) or {}).get("conversations")
+
+    def _conversation_snapshot(self) -> dict:
+        orch = self._orchestrator
+        now = time.monotonic()
+        histories = orch._context_mgr.export()
+        satellites = {
+            device: [now - ts, history_id, lang]
+            for device, (ts, history_id, lang) in getattr(
+                self, "_satellite_conversations", {}
+            ).items()
+        }
+        diary = {
+            cid: diary_meta_to_store(meta, now)
+            for cid, meta in (getattr(orch, "_diary_convs", None) or {}).items()
+            if meta.get("turns")
+        }
+        return {
+            "saved_at": time.time(),
+            "histories": histories,
+            "last_entities": {
+                cid: ctx for cid, ctx in orch._last_entities.items() if cid in histories
+            },
+            "satellites": satellites,
+            "diary": diary,
+        }
+
+    def _save_conversations_later(self) -> None:
+        store = self._conversation_store()
+        if store is not None:
+            store.save_later(self._conversation_snapshot)
+
+    def _restore_conversations(self) -> None:
+        store = self._conversation_store()
+        data = store.loaded if store is not None else {}
+        if not data:
+            return
+        extra = age_since_saved(data)
+        orch = self._orchestrator
+        restored = set(orch._context_mgr.restore(data.get("histories") or {}, extra))
+        for cid, ctx in (data.get("last_entities") or {}).items():
+            if cid in restored and isinstance(ctx, str):
+                orch._last_entities.setdefault(cid, ctx)
+        now = time.monotonic()
+        keep_s = self._conversation_memory_s()
+        satellites = self.__dict__.setdefault("_satellite_conversations", {})
+        for device, entry in (data.get("satellites") or {}).items():
+            try:
+                age, history_id, lang = float(entry[0]) + extra, entry[1], entry[2]
+            except (TypeError, ValueError, IndexError):
+                continue
+            if age <= keep_s and history_id in restored:
+                satellites.setdefault(device, (now - age, history_id, lang))
+        convs = orch.__dict__.setdefault("_diary_convs", {})
+        for cid, raw in (data.get("diary") or {}).items():
+            if isinstance(raw, dict) and cid not in convs:
+                convs[cid] = diary_meta_from_store(raw, extra, now)
+        if restored:
+            _LOGGER.info(
+                "AI Plugin: picked up %d conversation(s) from before the reload",
+                len(restored),
+            )
+        store.loaded = {}

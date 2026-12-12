@@ -17,6 +17,7 @@ from .const import (
 from .activity import ActivityLog, async_keep_activity, async_watch_sentence_triggers
 from .announcements import AnnouncementLog, async_setup_announcement_log
 from .music_ducking import async_setup_listening_duck
+from .conversation_store import ConversationStore
 from .diary import DiaryManager
 from .scheduler import Scheduler
 from .tools.memory import MemoryTool
@@ -74,6 +75,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     diary = DiaryManager(hass, entry.entry_id)
     await diary.async_load()
 
+    # The conversations going on before a reload or restart.
+    conversations = ConversationStore(hass, entry.entry_id)
+    await conversations.async_load()
+
     # The live feed, with the last turns from before a restart.
     activity = ActivityLog()
     try:
@@ -91,6 +96,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "diary": diary,
         "activity": activity,
         "announcements": AnnouncementLog(),
+        "conversations": conversations,
     }
     _watch_sentence_triggers(hass, entry)
 
@@ -313,6 +319,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         await diary.async_remove_storage()
     except Exception:  # noqa: BLE001
         _LOGGER.warning("AI Plugin diary: cleanup on removal failed", exc_info=True)
+    try:
+        await ConversationStore(hass, entry.entry_id).async_remove()
+    except Exception:  # noqa: BLE001
+        _LOGGER.warning("AI Plugin: stored conversations not removed", exc_info=True)
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:

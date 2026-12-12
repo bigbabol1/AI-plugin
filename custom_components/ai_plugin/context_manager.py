@@ -213,6 +213,36 @@ class ContextManager:
                     return
             history.append(message)
 
+    def export(self) -> dict[str, dict]:
+        """Every conversation's history and how long it has been idle, to be
+        stored across a reload (conversation_store)."""
+        now = time.monotonic()
+        return {
+            cid: {"messages": list(msgs), "idle_s": now - self._last_used.get(cid, now)}
+            for cid, msgs in self._history.items()
+            if msgs
+        }
+
+    def restore(self, stored: dict, extra_idle_s: float = 0.0) -> list[str]:
+        """Take back what export() gave, leaving out what has been idle too
+        long; ``extra_idle_s`` is the time since it was stored. Returns the
+        conversation ids restored."""
+        now = time.monotonic()
+        restored = []
+        for cid, rec in (stored or {}).items():
+            if not isinstance(rec, dict) or not isinstance(rec.get("messages"), list):
+                continue
+            try:
+                idle = float(rec.get("idle_s") or 0.0) + extra_idle_s
+            except (TypeError, ValueError):
+                continue
+            if idle > _IDLE_EVICT_SECONDS or cid in self._history:
+                continue
+            self._history[cid] = [m for m in rec["messages"] if isinstance(m, dict)]
+            self._last_used[cid] = now - idle
+            restored.append(cid)
+        return restored
+
     def evict_idle(self, max_idle_seconds: float = _IDLE_EVICT_SECONDS) -> list[str]:
         """Drop state for conversations idle longer than max_idle_seconds.
 

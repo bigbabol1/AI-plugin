@@ -88,6 +88,13 @@ templates:
   message_cancelled: "Oké, niets verstuurd."
   schedule_not_changed: "Ik heb niets gewijzigd. Zeg de nieuwe tijd en ik stel hem in."
   schedule_switched_off: "Wekkers en herinneringen kan ik hier niet instellen, er is dus niets ingesteld."
+  schedule_not_set: "Dat kon ik niet instellen, er is dus geen herinnering."
+  list_not_added: "Dat kon ik niet op de lijst zetten, er is dus niets toegevoegd."
+  list_added: "Ik heb ze op de lijst {label} gezet."
+  music_moved: "De muziek speelt nu in {label}."
+  music_nothing_to_move: "Er speelt niets, dus er is niets te verplaatsen."
+  music_already_there: "Het speelt al in {label}."
+  music_no_speaker: "Er is geen speaker in {label}."
 keywords:
   time_now:      ["hoe laat is het", "wat is de tijd", "zeg me de tijd", "hoe laat"]
   sun_set:       ["zonsondergang", "wanneer gaat de zon onder", "hoe laat gaat de zon onder", "wanneer is zonsondergang", "wanneer wordt het donker"]
@@ -97,6 +104,9 @@ keywords:
   narration:     ["ik controleer", "ik kijk even", "ik ga kijken", "ik ga controleren", "even kijken", "ik zoek"]
 
 patterns:
+  # A diary note about the weather: never kept, whatever the writer does.
+  diary_weather:
+    - '\b(?:weerbericht\w*|weersverwachting\w*|weersvoorspelling\w*|weerverwachting\w*|het\s+weer)\b'
   # The user saying they are leaving: a short goodbye, never a fact to keep.
   leaving:
     - '^(?:(?:oké|ok|nou)\s+)?ik\s+(?:ga|vertrek|ben)\s+(?:(?:nu|dan)\s+)*(?:weg|ervandoor|vertrokken|gaan)$'
@@ -163,6 +173,15 @@ patterns:
   # Words for a reminder or alarm, to tell such a claim from one about a calendar entry.
   schedule_thing:
     - '\b(?:herinnering(?:en)?|wekkers?|alarm(?:en)?)\b'
+  # The assistant saying it set a reminder or will remind (first person only, so a
+  # listing such as "you have a reminder set" never matches).
+  schedule_set_claim:
+    - '\bik\s+(?:zal|ga)\s+je\b.*\bherinneren\b'
+    - '\bik\s+herinner\s+je\b'
+    - '\bik\s+heb\s+(?:een|de|je)\s+(?:herinnering|wekker|alarm)\s+(?:gezet|ingesteld|aangemaakt)'
+  # A request to put things on a to-do list.
+  list_add_request:
+    - '\b(?:voeg|zet|schrijf)\b.*\blijst\w*\b'
   # A user correcting something they just asked for: a new reminder then replaces its old twin.
   schedule_correction:
     - '\b(?:mijn\s+fout|eigenlijk|in\s+plaats\s+daarvan|ik\s+bedoelde|sorry|correctie|fout|verander\w*|wijzig\w*|verplaats\w*)\b'
@@ -176,9 +195,14 @@ patterns:
     - '\bnaar\s+(?:hier|deze\s+kamer)\b'
     - '\bhierheen\b'
     - '(?<!\bvan\s)(?<!\bvanaf\s)\bhier(?:\s+alsjeblieft)?[\s.!?]*$'
+  # A plain request to move the music, with the room it goes to (group area) or
+  # a word for here; handled before the model (shortcuts.media.match_move_music).
+  move_music_request:
+    - '^(?:verplaats|breng|zet)\s+(?:de\s+)?muziek(?:\s+naar\s+(?:de\s+|het\s+)?(?P<area>(?!hier\b)[\w\s''-]+?))?(?:\s+(?:hierheen|naar\s+hier|hier))?\s*[.!?]*$'
   # A reply saying something was done. With nothing done, it is replaced by err_action_failed.
   action_done_claim:
-    - '(?:^|[.!?,]\s+)ik\s+heb\s+(?!.*\b(?:niet|niets|geen)\b).*\b(?:omgeroepen|aangekondigd|verplaatst|toegevoegd|verwijderd|aangezet|uitgezet|gepauzeerd|gestopt|gestart|gewijzigd)\b'
+    - '(?:^|[.!?,]\s+)ik\s+heb\s+(?!.*\b(?:niet|niets|geen)\b).*\b(?:omgeroepen|aangekondigd|verplaatst|toegevoegd|verwijderd|aangezet|uitgezet|gepauzeerd|gestopt|gestart|gewijzigd|aangemaakt)\b'
+    - '(?:^|[.!?,]\s+)ik\s+heb\s+(?!.*\b(?:niet|niets|geen)\b).*\blijst\w*\b.*\bgezet\b'
   # Music in a second room as well, which the plugin cannot do: "also play in the bathroom".
   second_room:
     - '\b(?:speel|zet)\b.*\book\s+(?:in|op|hier|daar)\b'

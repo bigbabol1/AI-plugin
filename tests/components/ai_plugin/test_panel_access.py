@@ -9,9 +9,10 @@ from custom_components.ai_plugin.panel.logic import for_non_admin
 
 _PANEL = Path(__file__).parents[3] / "custom_components" / "ai_plugin" / "panel"
 # Commands a user who is not an admin may send: the status page and its feed,
-# and their own facts, diary notes and scheduled items (checked per entry).
+# their own facts, diary notes and scheduled items (checked per entry), and
+# the voice timers, which belong to a satellite rather than a person.
 _OPEN = {
-    "ai_plugin/entries", "ai_plugin/status", "ai_plugin/activity/delete",
+    "ai_plugin/entries", "ai_plugin/status", "ai_plugin/activity/delete", "ai_plugin/timer",
     "ai_plugin/memory", "ai_plugin/memory/forget", "ai_plugin/memory/edit",
     "ai_plugin/diary/edit", "ai_plugin/diary/delete", "ai_plugin/schedule/cancel",
 }

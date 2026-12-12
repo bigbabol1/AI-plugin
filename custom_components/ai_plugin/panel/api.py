@@ -33,6 +33,7 @@ from ..const import (
 )
 from .logic import (
     SECRET_FIELDS,
+    TIMER_ACTIONS,
     clean_values,
     form_fields,
     mask_servers,
@@ -44,6 +45,7 @@ from .logic import (
     owns_job,
     owns_note,
     preset_server,
+    timer_rows,
     valid_memory_key,
 )
 
@@ -364,6 +366,7 @@ async def ws_status(hass, connection, msg):
         },
         "diary_notes": len(diary.entries()) if diary is not None else 0,
         "scheduled": len(scheduler.jobs()) if scheduler is not None else 0,
+        "timers": _timers(hass),
         "activity": act,
         "admin": admin,
     }
@@ -735,12 +738,19 @@ async def ws_memory(hass, connection, msg):
                 "due": j.due.isoformat(),
                 "text": j.text,
                 "repeat": j.repeat,
+                "place": place_label(j, scheduler),
                 "device": _device_name(hass, j.device_id),
                 "person": (persons.get(j.person_id) or {}).get("name") if j.person_id else None,
             }
             for j in jobs
         ],
     })
+
+
+def place_label(job, scheduler) -> str:
+    from ..scheduler.tools import place_label as _label  # noqa: PLC0415
+
+    return _label(job, scheduler)
 
 
 def _change_fact(config_dir: str, key: str, index, expected, new) -> bool:
@@ -877,6 +887,51 @@ async def ws_schedule_cancel(hass, connection, msg):  # noqa: D103
     connection.send_result(msg["id"], {"deleted": bool(jobs)})
 
 
+# ── Voice timers ─────────────────────────────────────────────────────────────
+
+
+def _timers(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Running and paused voice timers (logic.timer_rows). Never raises: the
+    status page must not fail over them."""
+    from ..tools.ha_local import timer_store  # noqa: PLC0415
+
+    try:
+        return timer_rows(timer_store.all_timers(hass), lambda d: _device_name(hass, d))
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("AI Plugin: reading the voice timers failed")
+        return []
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "ai_plugin/timer",
+    vol.Required("timer"): str,
+    vol.Required("action"): vol.In(TIMER_ACTIONS),
+    **_ENTRY,
+})
+@websocket_api.async_response
+async def ws_timer(hass, connection, msg):
+    """Cancel, pause or resume a voice timer. Open to every user, as the
+    timers are by voice (logic.timer_rows)."""
+    from ..tools.ha_local import timer_store  # noqa: PLC0415
+
+    found = [t for t in timer_store.all_timers(hass) if t.id == msg["timer"]]
+    if not found:
+        connection.send_result(msg["id"], {"done": False})
+        return
+    action = {
+        "cancel": timer_store.async_cancel,
+        "pause": timer_store.async_pause,
+        "resume": timer_store.async_unpause,
+    }[msg["action"]]
+    try:
+        await action(found[0])
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.exception("AI Plugin: %s timer from the panel failed", msg["action"])
+        connection.send_error(msg["id"], "timer_failed", str(exc))
+        return
+    connection.send_result(msg["id"], {"done": True})
+
+
 @websocket_api.websocket_command({vol.Required("type"): "ai_plugin/reload", **_ENTRY})
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -895,6 +950,7 @@ _COMMANDS = (
     ws_mcp, ws_mcp_preset, ws_mcp_save,
     ws_voice, ws_voice_enroll, ws_voice_delete,
     ws_memory, ws_memory_forget, ws_memory_edit, ws_diary_edit, ws_diary_delete, ws_schedule_cancel,
+    ws_timer,
     ws_activity_delete,
 )
 

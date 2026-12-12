@@ -16,8 +16,10 @@ from homeassistant.components import ai_task
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import DOMAIN
 from .exceptions import OrchestratorError
 from .providers.openai_compat import OpenAICompatProvider
 
@@ -69,6 +71,11 @@ class AIPluginTaskEntity(ai_task.AITaskEntity):
         self.hass = hass
         self._entry = entry
         self._attr_unique_id = f"{entry.entry_id}-ai-task"
+        # On the agent's device: with a name taken from the device and no
+        # device, Home Assistant showed the entity without any name.
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)}, name=entry.title
+        )
         self._provider = OpenAICompatProvider.from_options(dict(entry.options))
 
     async def _async_generate_data(

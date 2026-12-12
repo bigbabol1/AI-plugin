@@ -335,3 +335,116 @@ async def test_start_timer_still_needs_a_device() -> None:
     reg = _reg(FakeManager())
     out = await reg.call_tool("start_timer", {"minutes": 5}, device_id=None)
     assert "requires a satellite device" in out
+
+
+# ── a device's time asked as a timer (2026-12-11) ───────────────────────────
+
+def _home_with_print_sensors(reg: HALocalToolRegistry, exposed=("sensor.p1s_remaining",)):
+    """A printer whose remaining time is exposed with an English alias,
+    plus an end-time sensor and an unrelated duration."""
+    entries = {
+        "sensor.p1s_remaining": SimpleNamespace(
+            name=None, original_name="Remaining time", device_id="d1",
+            aliases={"remaining printing time"},
+        ),
+        "sensor.p1s_end": SimpleNamespace(
+            name=None, original_name="End time", device_id="d1", aliases=set(),
+        ),
+        "sensor.dishwasher_left": SimpleNamespace(
+            name=None, original_name="Dishwasher time left", device_id=None,
+            aliases=set(),
+        ),
+    }
+    states = {
+        "sensor.p1s_remaining": SimpleNamespace(
+            state="0.2", attributes={"friendly_name": "verbleibende Druckzeit",
+                                     "unit_of_measurement": "h",
+                                     "device_class": "duration"},
+        ),
+        "sensor.p1s_end": SimpleNamespace(
+            state="2026-12-11T13:35:00+00:00",
+            attributes={"friendly_name": "P1S Drucker End time",
+                        "device_class": "timestamp"},
+        ),
+        "sensor.dishwasher_left": SimpleNamespace(
+            state="40", attributes={"friendly_name": "Dishwasher time left",
+                                    "unit_of_measurement": "min"},
+        ),
+    }
+    reg._hass.states.get = states.get
+    reg._is_exposed = lambda eid: eid in exposed
+    ent_reg = SimpleNamespace(entities=entries)
+    dev_reg = SimpleNamespace(
+        async_get=lambda _id: SimpleNamespace(name="P1S Drucker", name_by_user=None),
+    )
+    return (
+        patch("custom_components.ai_plugin.tools.ha_local.timers.er.async_get",
+              return_value=ent_reg),
+        patch("custom_components.ai_plugin.tools.ha_local.timers.dr.async_get",
+              return_value=dev_reg),
+    )
+
+
+@pytest.mark.parametrize("name", ["printer", "print", "printing", "Drucker"])
+async def test_a_device_name_with_no_timer_reads_its_time_sensor(name) -> None:
+    reg = _reg(FakeManager())
+    p1, p2 = _home_with_print_sensors(reg)
+    with p1, p2:
+        out = await _call(reg, "timer_status", {"name": name})
+    assert out == (
+        "From the home, not a timer: "
+        "verbleibende Druckzeit (remaining printing time): 12 min."
+    )
+
+
+async def test_an_exposed_end_time_is_given_as_a_clock_time() -> None:
+    reg = _reg(FakeManager())
+    p1, p2 = _home_with_print_sensors(reg, exposed=("sensor.p1s_end",))
+    with p1, p2, patch(
+        "custom_components.ai_plugin.tools.ha_local.timers.dt_util.as_local",
+        side_effect=lambda d: d,
+    ), patch(
+        "custom_components.ai_plugin.tools.ha_local.timers.dt_util.now",
+        return_value=__import__("datetime").datetime(2026, 12, 11, 12, 0),
+    ):
+        out = await _call(reg, "timer_status", {"name": "Drucker"})
+    assert out == "From the home, not a timer: P1S Drucker End time: at 13:35."
+
+
+async def test_running_timers_are_named_with_the_device_time() -> None:
+    reg = _reg(FakeManager(FakeTimer("t1", "eggs", "dev1", 45)))
+    p1, p2 = _home_with_print_sensors(reg)
+    with p1, p2:
+        out = await _call(reg, "timer_status", {"name": "printer"})
+    assert out.startswith("From the home, not a timer: verbleibende")
+
+
+async def test_unexposed_or_unrelated_sensors_stay_out() -> None:
+    reg = _reg(FakeManager())
+    p1, p2 = _home_with_print_sensors(reg, exposed=())
+    with p1, p2:
+        assert await _call(reg, "timer_status", {"name": "printer"}) == "No timers are running."
+    reg = _reg(FakeManager())
+    p1, p2 = _home_with_print_sensors(reg, exposed=("sensor.dishwasher_left",))
+    with p1, p2:
+        assert await _call(reg, "timer_status", {"name": "printer"}) == "No timers are running."
+        assert "Dishwasher time left: 40 min" in await _call(
+            reg, "timer_status", {"name": "dishwasher"}
+        )
+
+
+async def test_a_timer_with_that_name_still_wins() -> None:
+    reg = _reg(FakeManager(FakeTimer("t1", "printer", "dev1", 300)))
+    p1, p2 = _home_with_print_sensors(reg)
+    with p1, p2:
+        out = await _call(reg, "timer_status", {"name": "printer"})
+    assert out == "timer 'printer': 5 min left"
+
+
+async def test_a_finished_print_says_so() -> None:
+    reg = _reg(FakeManager())
+    p1, p2 = _home_with_print_sensors(reg)
+    reg._hass.states.get("sensor.p1s_remaining").state = "0.0"
+    with p1, p2:
+        out = await _call(reg, "timer_status", {"name": "print"})
+    assert out.endswith("(remaining printing time): none left, finished.")

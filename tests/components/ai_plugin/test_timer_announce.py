@@ -13,7 +13,7 @@ from custom_components.ai_plugin import satellite_speech
 from custom_components.ai_plugin.const import TIMER_DONE_SENTINEL
 from custom_components.ai_plugin.tools.ha_local import HALocalToolRegistry
 
-from .test_conversation import _baseline_orch
+from .test_conversation import _baseline_orch, _make_mock_entry
 
 
 async def test_start_timer_plants_conversation_command() -> None:
@@ -102,8 +102,8 @@ def speech(monkeypatch):
     return hass
 
 
-async def _expire(hass, message: str, language: str) -> str:
-    orch = _baseline_orch()
+async def _expire(hass, message: str, language: str, options: dict | None = None) -> str:
+    orch = _baseline_orch(_make_mock_entry(options) if options else None)
     orch._hass = hass
     return await orch.async_process(message, "conv-t", language, device_id="dev1")
 
@@ -172,10 +172,42 @@ async def test_sentinel_never_enters_history(speech, monkeypatch) -> None:
     assert orch._context_mgr.get_history("conv-t") == []
 
 
+def _phone(monkeypatch, hass, platform: str = "mobile_app") -> None:
+    """dev1 is a Companion-app phone called "Pixel Nine" (or another kind of
+    device, by its config entry's domain)."""
+    from homeassistant.helpers import device_registry as dr
+
+    registry = MagicMock()
+    registry.async_get = (
+        lambda d: SimpleNamespace(config_entry_id="e1", config_entries={"e1"}) if d == "dev1" else None
+    )
+    monkeypatch.setattr(dr, "async_get", lambda h: registry)
+    hass.config_entries.async_get_entry = lambda e: SimpleNamespace(
+        domain=platform, data={"device_name": "Pixel Nine"}
+    )
+    hass.services.has_service = lambda domain, service: (domain, service) == (
+        "notify", "mobile_app_pixel_nine"
+    )
+
+
 async def test_no_satellite_drops_the_announcement(speech, monkeypatch) -> None:
     monkeypatch.setattr(satellite_speech, "satellite_entity", lambda h, d: None)
+    _phone(monkeypatch, speech, platform="esphome")
     assert await _expire(speech, TIMER_DONE_SENTINEL, "en") == ""
     speech.services.async_call.assert_not_awaited()
+
+
+async def test_a_timer_set_on_a_phone_rings_there_as_a_notification(speech, monkeypatch) -> None:
+    """Typed in the Companion app, a timer ran out in silence: announce mode
+    lets Home Assistant accept it, and a phone has no satellite to speak on."""
+    monkeypatch.setattr(satellite_speech, "satellite_entity", lambda h, d: None)
+    _phone(monkeypatch, speech)
+    assert await _expire(speech, f"{TIMER_DONE_SENTINEL} duck", "de-DE") == ""
+    speech.services.async_call.assert_awaited_once()
+    domain, service, data = speech.services.async_call.await_args.args
+    assert (domain, service) == ("notify", "mobile_app_pixel_nine")
+    assert data["message"] == "Der Timer duck ist abgelaufen."
+    assert data["data"]["priority"] == "high" and data["data"]["ttl"] == 0
 
 
 # ── which pipeline a satellite speaks with ───────────────────────────────────
@@ -219,3 +251,71 @@ def test_second_wake_word_pipeline_in_the_timer_language(monkeypatch) -> None:
     })
     assert satellite_speech.satellite_pipeline(hass, "dev1", "de").name == "Assist (DE)"
     assert satellite_speech.satellite_pipeline(hass, "dev1", "fr").name == "Assist"
+
+
+async def test_a_phone_timer_is_also_announced_on_the_chosen_satellite(speech, monkeypatch) -> None:
+    satellites = {"assist_satellite.kitchen": "dev-kitchen"}
+    monkeypatch.setattr(
+        satellite_speech, "satellite_entity",
+        lambda h, d: "assist_satellite.kitchen" if d == "dev-kitchen" else None,
+    )
+    monkeypatch.setattr(satellite_speech, "mic2mp_for", lambda h, s: SimpleNamespace())
+    _phone(monkeypatch, speech)
+    from homeassistant.helpers import entity_registry as er
+
+    registry = MagicMock()
+    registry.async_get = lambda eid: SimpleNamespace(device_id=satellites.get(eid))
+    monkeypatch.setattr(er, "async_get", lambda h: registry)
+
+    await _expire(
+        speech, f"{TIMER_DONE_SENTINEL} duck", "en",
+        {"timer_phone_speaker": "assist_satellite.kitchen"},
+    )
+    calls = [c.args[:2] for c in speech.services.async_call.await_args_list]
+    assert calls == [("mic_to_mediaplayer", "announce"), ("notify", "mobile_app_pixel_nine")]
+    assert speech.rendered == [("Timer duck is up.", "LunaNeural")]
+
+
+async def test_a_phone_timer_is_announced_on_a_media_player(speech, monkeypatch) -> None:
+    import homeassistant.components.assist_pipeline as ap
+
+    monkeypatch.setattr(satellite_speech, "satellite_entity", lambda h, d: None)
+    _phone(monkeypatch, speech)
+    en = SimpleNamespace(language="en", tts_engine="tts.cloud", tts_voice="LunaNeural")
+    de = SimpleNamespace(language="de", tts_engine="tts.cloud", tts_voice="MajaNeural")
+    monkeypatch.setattr(ap, "async_get_pipeline", lambda h, p: en, raising=False)
+    monkeypatch.setattr(ap, "async_get_pipelines", lambda h: [en, de], raising=False)
+
+    await _expire(
+        speech, TIMER_DONE_SENTINEL, "de",
+        {"timer_phone_speaker": "media_player.kitchen"},
+    )
+    first = speech.services.async_call.await_args_list[0]
+    assert first.args == (
+        "media_player", "play_media",
+        {
+            "entity_id": "media_player.kitchen",
+            "media_content_id": "http://ha:8123/api/tts_proxy/x.flac",
+            "media_content_type": "music",
+            "announce": True,
+        },
+    )
+    assert speech.rendered == [("Der Timer ist abgelaufen.", "MajaNeural")]
+    assert speech.services.async_call.await_args_list[1].args[1] == "mobile_app_pixel_nine"
+
+
+def test_a_phone_always_gets_the_announce_path(monkeypatch) -> None:
+    """Announce mode off: Home Assistant refuses a timer from a phone unless
+    the plugin takes it at expiry, so a phone's timer goes that way anyway."""
+    from homeassistant.helpers import entity_registry as er
+
+    registry = MagicMock()
+    registry.async_get_entity_id = lambda *a: "conversation.ai_plugin"
+    monkeypatch.setattr(er, "async_get", lambda h: registry)
+    hass = MagicMock()
+    orch = _baseline_orch(_make_mock_entry({"timer_announce": False}))
+    orch._hass = hass
+    _phone(monkeypatch, hass)
+    assert orch._timer_announce_agent_id("dev1") == "conversation.ai_plugin"
+    assert orch._timer_announce_agent_id("satellite") is None
+    assert orch._timer_announce_agent_id(None) is None

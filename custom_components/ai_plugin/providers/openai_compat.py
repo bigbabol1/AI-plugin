@@ -33,7 +33,7 @@ from ..exceptions import (
     OrchestratorError,
     WarmUpRefused,
 )
-from . import ChatResponse, normalize_tool_calls
+from . import ChatResponse, normalize_tool_calls, wire_messages
 from .base import AbstractProvider
 
 _LOGGER = logging.getLogger(__name__)
@@ -84,6 +84,42 @@ async def _resolve(host: str) -> set[str]:
     """The addresses a host name resolves to."""
     infos = await asyncio.get_running_loop().getaddrinfo(host, None)
     return {str(info[4][0]) for info in infos}
+
+
+# Ollama unloads an idle model after this long when no keep_alive is sent
+# (and OLLAMA_KEEP_ALIVE on the server is not known here).
+OLLAMA_DEFAULT_KEEP_ALIVE_S = 300.0
+_DURATION_PART_RE = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+_DURATION_UNIT_S = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
+
+
+def keep_alive_seconds(value: str | None) -> float | None:
+    """How long Ollama keeps a model loaded after a request with this
+    keep_alive, in seconds; None means forever.
+
+    Empty is Ollama's default of 5 minutes. A number is seconds, a duration
+    is Go's format ("30m", "1h30m", "1.5h", "90s"), and anything negative
+    means forever. Something Ollama would not read counts as the default.
+    """
+    text = (value or "").strip().lower()
+    if not text:
+        return OLLAMA_DEFAULT_KEEP_ALIVE_S
+    try:
+        number = float(text)
+    except ValueError:
+        number = None
+    if number is not None:
+        if number != number:
+            return OLLAMA_DEFAULT_KEEP_ALIVE_S
+        return None if number < 0 else number
+    negative = text.startswith("-")
+    body = text.lstrip("+-")
+    parts = _DURATION_PART_RE.findall(body)
+    if not parts or "".join(n + u for n, u in parts) != body:
+        return OLLAMA_DEFAULT_KEEP_ALIVE_S
+    if negative:
+        return None
+    return sum(float(n) * _DURATION_UNIT_S[u] for n, u in parts)
 
 
 def _is_ollama_cloud(url: str) -> bool:
@@ -296,6 +332,14 @@ class OpenAICompatProvider(AbstractProvider):
                 )
             return self._is_ollama
 
+    def idle_unload_seconds(self) -> float | None:
+        """How long after a request the server unloads the model while idle,
+        or None when it keeps it (not Ollama, Ollama not confirmed yet, or
+        keep_alive forever)."""
+        if self._is_ollama is not True:
+            return None
+        return keep_alive_seconds(self._keep_alive)
+
     async def _detect_ollama(self) -> bool:
         """Whether this call goes to Ollama's native API. While the server
         type is not known, it takes the OpenAI path."""
@@ -444,7 +488,7 @@ class OpenAICompatProvider(AbstractProvider):
         the same model, tools and settings."""
         payload: dict[str, Any] = {
             "model": self._model,
-            "messages": messages,
+            "messages": wire_messages(messages),
         }
         if tools:
             payload["tools"] = tools
@@ -514,7 +558,7 @@ class OpenAICompatProvider(AbstractProvider):
         like object, but can't find closing '}' symbol") on a string.
         """
         adapted: list[dict[str, Any]] = []
-        for msg in messages:
+        for msg in wire_messages(messages):
             tcs = msg.get("tool_calls")
             if not tcs:
                 adapted.append(msg)

@@ -186,31 +186,7 @@ class MediaToolsMixin:
         # an example area name. With device_id, look up which area the
         # satellite is in and play there.
         if not area and device_id:
-            try:
-                ent_reg = er.async_get(self._hass)
-                dev_reg = dr.async_get(self._hass)
-                area_reg = ar.async_get(self._hass)
-                # Get the device's area (either directly or via any of
-                # its entities). Prefer device.area_id; fall back to
-                # entity.area_id of the assist_satellite entity itself.
-                dev = dev_reg.async_get(device_id)
-                area_id = dev.area_id if dev else None
-                if not area_id:
-                    for entry in er.async_entries_for_device(ent_reg, device_id):
-                        if entry.area_id:
-                            area_id = entry.area_id
-                            break
-                if area_id:
-                    a = area_reg.async_get_area(area_id)
-                    if a:
-                        area = a.name
-                        _LOGGER.debug(
-                            "play_music: no area specified, defaulted to "
-                            "calling satellite's area %r (device_id=%s)",
-                            area, device_id,
-                        )
-            except Exception:  # noqa: BLE001
-                _LOGGER.debug("play_music device→area lookup failed", exc_info=True)
+            area = self._satellite_area_name(device_id) or area
 
         if not area:
             return (
@@ -410,11 +386,30 @@ class MediaToolsMixin:
             and state.state == "playing"
         )
 
-    async def move_music(self, area: str, device_id: str | None = None) -> str:
-        """Move what is playing to another room, through Music Assistant."""
+    def _satellite_area_name(self, device_id: str | None) -> str | None:
+        """The name of the room the calling satellite is in, or None."""
+        from ...shortcuts.registry import _caller_area_id  # noqa: PLC0415
+
+        try:
+            area_id = _caller_area_id(self._hass, device_id)
+            found = ar.async_get(self._hass).async_get_area(area_id) if area_id else None
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("device→area lookup failed for %s", device_id, exc_info=True)
+            return None
+        return found.name if found else None
+
+    async def move_music(self, area: str = "", device_id: str | None = None) -> str:
+        """Move what is playing to another room, through Music Assistant.
+        No room is the calling satellite's room ("here" is turned into that
+        room before the call, see Orchestrator._move_destination)."""
         if not self._hass.services.has_service("music_assistant", "transfer_queue"):
             return "[move_music needs Music Assistant. Tell the user.]"
         from ...shortcuts.registry import _resolve_area  # noqa: PLC0415
+
+        if not str(area or "").strip():
+            area = self._satellite_area_name(device_id) or ""
+            if not area:
+                return "[Say which room to move it to.]"
 
         # Also by synonym: "Schlafzimmer" for an area called bedroom.
         target_area = self._music_area(area or "") or _resolve_area(self._hass, area or "")

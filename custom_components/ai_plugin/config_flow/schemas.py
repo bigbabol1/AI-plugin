@@ -40,12 +40,17 @@ from ..const import (
     CONF_PROMPT_WARMUP,
     CONF_PRUNE_TOOL_SCHEMAS,
     CONF_RESPONSE_TIMEOUT,
+    CONF_VOICE_PROMPT_REFRESH_ENABLED,
+    CONF_VOICE_PROMPT_REFRESH_SECONDS,
+    CONF_WAIT_LINE_DELAY,
+    CONF_WAIT_LINE_TEXT,
     CONF_OFFLINE_FALLBACK,
     CONF_SELF_ECHO_FILTER,
     CONF_SHOW_PANEL,
     CONF_SUMMARIZATION_ENABLED,
     CONF_SYSTEM_PROMPT,
     CONF_TIMER_ANNOUNCE,
+    CONF_TIMER_PHONE_SPEAKER,
     CONF_MEMORY_ENABLED,
     CONF_TAVILY_API_KEY,
     CONF_TEMPERATURE,
@@ -71,6 +76,13 @@ from ..const import (
     DEFAULT_KEEP_ALIVE,
     DEFAULT_PRUNE_TOOL_SCHEMAS,
     DEFAULT_RESPONSE_TIMEOUT,
+    DEFAULT_VOICE_PROMPT_REFRESH_ENABLED,
+    DEFAULT_VOICE_PROMPT_REFRESH_SECONDS,
+    DEFAULT_WAIT_LINE_DELAY,
+    DEFAULT_WAIT_LINE_TEXT,
+    VOICE_PROMPT_REFRESH_MAX_S,
+    VOICE_PROMPT_REFRESH_MIN_S,
+    WAIT_LINE_DELAY_MAX_S,
     DEFAULT_OFFLINE_FALLBACK,
     DEFAULT_SELF_ECHO_FILTER,
     DEFAULT_SHOW_PANEL,
@@ -294,6 +306,23 @@ def _advanced_schema(current: dict[str, Any], hass: Any) -> vol.Schema:
                 )
             ),
             vol.Optional(
+                CONF_WAIT_LINE_DELAY,
+                default=current.get(CONF_WAIT_LINE_DELAY, DEFAULT_WAIT_LINE_DELAY),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0,
+                    max=WAIT_LINE_DELAY_MAX_S,
+                    step=0.5,
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Optional(
+                CONF_WAIT_LINE_TEXT,
+                description={
+                    "suggested_value": current.get(CONF_WAIT_LINE_TEXT, DEFAULT_WAIT_LINE_TEXT)
+                },
+            ): selector.TextSelector(),
+            vol.Optional(
                 CONF_KEEP_ALIVE,
                 description={"suggested_value": current.get(CONF_KEEP_ALIVE, DEFAULT_KEEP_ALIVE)},
             ): selector.TextSelector(),
@@ -308,6 +337,25 @@ def _advanced_schema(current: dict[str, Any], hass: Any) -> vol.Schema:
                         {"value": "never", "label": "Never"},
                     ],
                     mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional(
+                CONF_VOICE_PROMPT_REFRESH_ENABLED,
+                default=current.get(
+                    CONF_VOICE_PROMPT_REFRESH_ENABLED, DEFAULT_VOICE_PROMPT_REFRESH_ENABLED
+                ),
+            ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_VOICE_PROMPT_REFRESH_SECONDS,
+                default=current.get(
+                    CONF_VOICE_PROMPT_REFRESH_SECONDS, DEFAULT_VOICE_PROMPT_REFRESH_SECONDS
+                ),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=VOICE_PROMPT_REFRESH_MIN_S,
+                    max=VOICE_PROMPT_REFRESH_MAX_S,
+                    step=30,
+                    mode=selector.NumberSelectorMode.BOX,
                 )
             ),
             vol.Optional(
@@ -367,6 +415,12 @@ def _advanced_schema(current: dict[str, Any], hass: Any) -> vol.Schema:
                 CONF_TIMER_ANNOUNCE,
                 default=current.get(CONF_TIMER_ANNOUNCE, DEFAULT_TIMER_ANNOUNCE),
             ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_TIMER_PHONE_SPEAKER,
+                description={"suggested_value": current.get(CONF_TIMER_PHONE_SPEAKER)},
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain=["assist_satellite", "media_player"])
+            ),
             vol.Optional(
                 CONF_FEEDBACK_LOOP_DEVICES,
                 description={"suggested_value": current.get(CONF_FEEDBACK_LOOP_DEVICES)},

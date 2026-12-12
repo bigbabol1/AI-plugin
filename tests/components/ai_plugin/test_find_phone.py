@@ -367,7 +367,8 @@ def test_the_ring_tool_is_always_offered():
     orch._mcp = orch._web_search = orch._browse_url = orch._memory = orch._ha_local = None
     orch._prune_schemas = False
     names = [s["function"]["name"] for s in orch._tool_schemas_for("hi", False, None)]
-    assert names == [RING_PHONE_SCHEMA["function"]["name"]]
+    # Next to it only the other always-offered tool: making a new to-do list.
+    assert sorted(names) == ["create_list", RING_PHONE_SCHEMA["function"]["name"]]
 
 
 @pytest.mark.asyncio

@@ -17,7 +17,7 @@ shown their own notes and those of unrecognised voices; with it on, everyone's.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
 from pathlib import Path
 import re
@@ -43,12 +43,19 @@ _MIN_SIMILARITY = 0.1
 # topics took slots from older ones that fit. The block already lists notes
 # newest first.
 
+# Notes say what was asked and answered then, not how things are now. Told
+# only "answer from a note that answers it", the voice model gave last
+# week's weekend forecast from a note for "Wie wird das Wetter am
+# Wochenende?" without looking (3 of 3, 2026-12-09).
 BLOCK_HEAD = (
     BLOCK_MARKER + "\n"
     "Notes from earlier conversations in this home, newest first. They may have "
-    "nothing to do with what is said now. When the user refers back to one or "
-    "asks something a note answers, answer from that note and do not search the "
-    "web for it. Otherwise ignore them and never mention them."
+    "nothing to do with what is said now. They tell what was said then, not how "
+    "things are now: for weather, the time, the state of the home, prices or "
+    "news always use the tools, even when a note holds an answer. When the user "
+    "refers back to a note or asks again for something that does not change, "
+    "such as a recommendation, a recipe or an explanation, answer from that note "
+    "and do not search the web for it. Otherwise ignore them and never mention them."
 )
 
 
@@ -132,13 +139,18 @@ class DiaryManager:
         return list(self._entries)
 
     async def async_prune(self, days: float, now: datetime | None = None) -> int:
-        """Drop notes older than ``days``; returns how many went."""
-        cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=days)
-        keep = [e for e in self._entries if _when(e) >= cutoff]
+        """Drop notes older than ``days`` and notes whose until date has
+        passed; returns how many went."""
+        now = now or datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=days)
+        keep = [
+            e for e in self._entries if _when(e) >= cutoff and not _expired(e, now)
+        ]
         gone = len(self._entries) - len(keep)
         if gone:
+            kept = {e["id"] for e in keep}
             for e in self._entries:
-                if _when(e) < cutoff:
+                if e["id"] not in kept:
                     self._vectors.pop(e["id"], None)
             self._entries = keep
             await self._async_save()
@@ -152,9 +164,12 @@ class DiaryManager:
         owner_name: str | None,
         language: str,
         when: datetime,
+        until: list[str | None] | None = None,
     ) -> list[dict[str, Any]]:
+        """Store notes; ``until`` gives, by position, the ISO date after which
+        a note no longer holds (None: it holds until the diary prunes it)."""
         added = []
-        for text in notes:
+        for i, text in enumerate(notes):
             text = re.sub(r"\s+", " ", str(text or "")).strip()[:_MAX_NOTE_CHARS]
             if not text:
                 continue
@@ -166,6 +181,10 @@ class DiaryManager:
                 "time": when.astimezone(timezone.utc).isoformat(),
                 "text": text,
             }
+            if until and i < len(until) and until[i]:
+                entry["until"] = until[i]
+                if _expired(entry, when):
+                    continue  # dated before the conversation: a misread date
             self._entries.append(entry)
             added.append(entry)
         if added:
@@ -260,10 +279,13 @@ class DiaryManager:
     # ── recall ───────────────────────────────────────────────────────────────
 
     def visible(self, viewer: str | None, share: bool) -> list[dict[str, Any]]:
-        """The notes this speaker may be shown."""
-        if share:
-            return list(self._entries)
-        return [e for e in self._entries if e.get("owner") in (viewer, None)]
+        """The notes this speaker may be shown; none past its until date,
+        even before the daily prune has removed it."""
+        now = datetime.now(timezone.utc)
+        return [
+            e for e in self._entries
+            if (share or e.get("owner") in (viewer, None)) and not _expired(e, now)
+        ]
 
     def recall(
         self, text: str, viewer: str | None, share: bool, count: int = RECALL_COUNT
@@ -292,6 +314,18 @@ class DiaryManager:
             scored = [(s, e) for s, e in scored if s > 0]
         scored.sort(key=lambda pair: -pair[0])
         return [e for _, e in scored[:count]]
+
+
+def _expired(entry: dict[str, Any], now: datetime) -> bool:
+    """True once the day after the note's until date has begun (UTC: a few
+    hours either way do not matter for a note)."""
+    until = entry.get("until")
+    if not until:
+        return False
+    try:
+        return date.fromisoformat(until) < now.astimezone(timezone.utc).date()
+    except (TypeError, ValueError):
+        return False
 
 
 def _when(entry: dict[str, Any]) -> datetime:

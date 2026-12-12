@@ -148,6 +148,11 @@ async def test_unavailable_tools_never_break_setup() -> None:
     ("config", "own"),
     [
         ({"transport": "http", "url": "http://localhost:8123/api/mcp"}, True),
+        # Home Assistant's per-API endpoint for Assist: the same tools again.
+        ({"transport": "http", "url": "http://localhost:8123/api/mcp/assist"}, True),
+        ({"transport": "http", "url": "http://localhost:8123/api/mcp/assist/"}, True),
+        # Another API's endpoint has tools the built-in ones do not.
+        ({"transport": "http", "url": "http://localhost:8123/api/mcp/other_api"}, False),
         ({"transport": "sse", "url": "http://192.168.1.20:8123/mcp_server/sse"}, True),
         ({"transport": "http", "url": "http://192.168.1.99:8123/api/mcp"}, False),
         ({"transport": "http", "url": "http://localhost:9000/mcp"}, False),

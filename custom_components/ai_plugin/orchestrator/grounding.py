@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 
 from ..i18n import SUPPORTED_LANGS, L
+from ..providers import OK_KEY, result_ok
+from ..tools.lists import CREATE_LIST_TOOL
 
 # Trigger phrases for questions that MUST be grounded in list_entities.
 # "any X on", "which X are off", "welche X sind an", etc. — used by the
@@ -80,8 +82,12 @@ def _any_media_status_call(tool_msgs: list[dict]) -> bool:
                 return True
     return False
 
-def _tool_results(tool_msgs: list[dict], tool_names: tuple[str, ...]) -> list[str]:
-    """Result contents of every completed call of the named tools."""
+def _tool_outcomes(
+    tool_msgs: list[dict], tool_names: tuple[str, ...]
+) -> list[tuple[str, bool]]:
+    """(content, worked) of every completed call of the named tools. Whether
+    it worked is what the dispatch recorded (OK_KEY); history from before
+    that falls back to reading the text."""
     ids = {
         tc.get("id")
         for m in tool_msgs
@@ -90,11 +96,17 @@ def _tool_results(tool_msgs: list[dict], tool_names: tuple[str, ...]) -> list[st
     }
     if not ids:
         return []
-    return [
-        str(m.get("content") or "")
-        for m in tool_msgs
-        if m.get("role") == "tool" and m.get("tool_call_id") in ids
-    ]
+    out = []
+    for m in tool_msgs:
+        if m.get("role") == "tool" and m.get("tool_call_id") in ids:
+            content = str(m.get("content") or "")
+            out.append((content, bool(m.get(OK_KEY, result_ok(content)))))
+    return out
+
+
+def _tool_results(tool_msgs: list[dict], tool_names: tuple[str, ...]) -> list[str]:
+    """Result contents of every completed call of the named tools."""
+    return [content for content, _ in _tool_outcomes(tool_msgs, tool_names)]
 
 def _any_media_success(tool_msgs: list[dict]) -> bool:
     """True if a media tool call in this turn actually changed playback.
@@ -138,8 +150,8 @@ def _any_actuator_success(tool_msgs: list[dict]) -> bool:
     ):
         return True
     return any(
-        r.strip() and not r.lstrip().startswith("[")
-        for r in _tool_results(tool_msgs, _INTENT_ACTUATOR_NAMES)
+        content.strip() and ok
+        for content, ok in _tool_outcomes(tool_msgs, _INTENT_ACTUATOR_NAMES)
     )
 
 # Actuators whose change the user can neither see nor hear: a new
@@ -256,14 +268,14 @@ def _no_write_landed(tool_msgs: list[dict]) -> bool:
     """
     if not tool_msgs:
         return True
-    results = _tool_results(
+    results = _tool_outcomes(
         tool_msgs,
         (
             *_ACTUATOR_TOOL_NAMES, *_LIST_WRITE_TOOL_NAMES,
             *_TIMER_WRITE_TOOL_NAMES, *_SCHEDULE_WRITE_TOOL_NAMES,
         ),
     )
-    return bool(results) and all(r.lstrip().startswith("[") for r in results)
+    return bool(results) and not any(ok for _, ok in results)
 
 def _claims_undone_action(message: str, reply: str, tool_msgs: list[dict]) -> bool:
     """True when a reply says something was done and nothing backs it.
@@ -275,6 +287,102 @@ def _claims_undone_action(message: str, reply: str, tool_msgs: list[dict]) -> bo
     if "?" in (message or "") or _QUESTION_INTENT_RE.search(message or ""):
         return False
     return _no_write_landed(tool_msgs) and claims_action_done(reply)
+
+def asks_to_add_to_list(message: str) -> bool:
+    """True when the user asked to put something on a to-do list. A question
+    about a list ("What did I put on the shopping list?") is not."""
+    text = (message or "").strip()
+    if "?" in text or _QUESTION_INTENT_RE.match(text):
+        return False
+    lowered = text.lower()
+    return any(
+        rx.search(lowered)
+        for code in SUPPORTED_LANGS
+        for rx in L.pattern_list("list_add_request", code)
+    )
+
+
+def _list_write_landed(tool_msgs: list[dict]) -> bool:
+    """True when a to-do list write ran and did not fail."""
+    return any(ok for _, ok in _tool_outcomes(tool_msgs, _LIST_WRITE_TOOL_NAMES))
+
+
+def written_list_name(tool_msgs: list[dict]) -> str:
+    """The list the last successful list write went to, as the model named it."""
+    from .device_answer import _arguments  # noqa: PLC0415
+
+    landed = {
+        m.get("tool_call_id")
+        for m in tool_msgs
+        if m.get("role") == "tool"
+        and m.get(OK_KEY, result_ok(m.get("content")))
+    }
+    name = ""
+    for m in tool_msgs:
+        for call in m.get("tool_calls") or []:
+            if (
+                (call.get("function") or {}).get("name") in _LIST_ADD_TOOL_NAMES
+                and call.get("id") in landed
+            ):
+                name = str(_arguments(call).get("name") or "").strip() or name
+    return name
+
+
+def _drop_sentences(reply: str, detector) -> tuple[str, bool]:
+    """``reply`` without the sentences ``detector`` flags, line by line so a
+    recipe's ingredient lines stay where they were; and whether any went."""
+    from .textproc import _SENTENCE_SPLIT_RE  # noqa: PLC0415
+
+    lines, dropped = [], False
+    for line in (reply or "").strip().splitlines():
+        parts = [p for p in _SENTENCE_SPLIT_RE.split(line) if p]
+        kept = [p for p in parts if not detector(p)]
+        dropped = dropped or len(kept) < len(parts)
+        if kept or not line.strip():
+            lines.append(" ".join(kept))
+    return "\n".join(lines).strip(), dropped
+
+
+def without_claims(reply: str, detector=None) -> str:
+    """``reply`` without the sentences that say something was done."""
+    return _drop_sentences(reply, detector or claims_action_done)[0]
+
+
+# A sentence that only acknowledges ("Okay.", "Alles klar!") is no content of
+# its own: left alone in front of "I couldn't do that" it reads as a yes.
+_ACK_ONLY_RE = re.compile(
+    r"^(?:ok(?:ay)?|sure|alright|all\s+right|done|got\s+it|of\s+course|certainly|"
+    r"right|yes|yeah|alles\s+klar|gut|klar|gerne|natürlich|na\s+klar|in\s+ordnung|"
+    r"d['’]accord|bien\s+sûr|vale|claro|de\s+acuerdo|dobrze|jasne|oké|prima|goed)"
+    r"[\s.!,]*$",
+    re.IGNORECASE,
+)
+
+
+def _has_substance(text: str) -> bool:
+    from .textproc import _SENTENCE_SPLIT_RE  # noqa: PLC0415
+
+    sentences = [
+        p.strip() for line in text.splitlines() for p in _SENTENCE_SPLIT_RE.split(line)
+    ]
+    content = [p for p in sentences if p and not _ACK_ONLY_RE.match(p)]
+    return len(" ".join(content).split()) >= 4
+
+
+def keep_or_replace(reply: str, detector, template: str, *, claim_needed: bool = True) -> str:
+    """A reply with a false claim: keep what it says besides the claim and add
+    ``template``, or ``template`` alone when nothing worth hearing is left.
+
+    Replacing the whole reply lost a recipe asked for together with a list
+    write (2026-12-09), and on a satellite it spoke half the reply, then the
+    error. When no single sentence holds the claim (it spans two), the whole
+    reply goes, as before, unless ``claim_needed`` is off: then a reply with
+    no claim in it is kept as it is."""
+    kept, dropped = _drop_sentences(reply, detector)
+    if (claim_needed and not dropped) or not _has_substance(kept):
+        return template
+    return f"{kept}\n\n{template}"
+
 
 def _claims_unsent_message(message: str, reply: str, tool_msgs: list[dict]) -> bool:
     """True when a reply says a message went out and nothing backs it.
@@ -316,8 +424,10 @@ def _is_action_command(text: str) -> bool:
 # not offer them and a turn that made one did act — "put butter on the
 # shopping list" must not be retried into a second item. Unlike actuators
 # their confirmation is spoken: nothing else tells the user it worked.
+# The two of them that put items on a list.
+_LIST_ADD_TOOL_NAMES = ("HassListAddItem", CREATE_LIST_TOOL)
 _LIST_WRITE_TOOL_NAMES = (
-    "HassListAddItem", "HassListCompleteItem", "HassListRemoveItem",
+    *_LIST_ADD_TOOL_NAMES, "HassListCompleteItem", "HassListRemoveItem",
 )
 
 # Voice-timer changes, for the same reasons: "set a timer for 13 minutes"

@@ -72,12 +72,17 @@
           "offline_fallback": "Use Home Assistant Assist when the model server is down",
           "show_panel": "Show AI Plugin in the sidebar",
           "timer_announce": "Announce timers instead of on-device ring",
+          "timer_phone_speaker": "Speaker for timers set on a phone",
           "feedback_loop_devices": "Force-end conversations on these satellites",
           "keep_alive": "Ollama keep-alive (e.g. 30m, -1)",
+          "voice_prompt_refresh_enabled": "Re-send the voice prompt periodically",
+          "voice_prompt_refresh_seconds": "Re-send every (seconds)",
           "prompt_warmup": "Read the voice prompt in ahead",
           "cache_metrics": "Log prompt-cache token counts",
           "prune_tool_schemas": "Prune tool schemas per message",
           "response_timeout": "Timeout (seconds)",
+          "wait_line_delay": "Wait line after (seconds)",
+          "wait_line_text": "Wait line wording",
           "temperature": "Temperature",
           "top_p": "Top P",
           "max_tokens": "Max tokens (output)",
@@ -89,25 +94,30 @@
           "context_window": "Maximum context your model supports. Check your model's documentation.",
           "summarization_enabled": "When conversations get long, AI Plugin summarizes older messages to preserve memory.",
           "voice_mode": "Shorter responses optimized for text-to-speech. Enabled by default for voice assistant interactions.",
-          "continue_conversation": "Whether the satellite reopens its microphone after a spoken reply, so you can answer without the wake word. Always: after every reply. Let the AI decide: only when the reply ends with a question — the model is told to ask one only when it needs your answer. Never: every turn ends after the reply. Close phrases (\"stop\", \"that's all\") and the feedback-loop guards end the conversation in every mode. Listen duration is set on the satellite (silence/VAD timeout).",
-          "follow_up_delay": "For satellites whose replies play on separate speakers (Google/Cast, Mic to MediaPlayer): the satellite reopens its microphone when its OWN playback ends, about a second before the room actually goes quiet, and records the tail of its own reply. Above 0, AI Plugin takes over — it ends the turn, waits until its reply has finished playing plus a fixed 1-second settle, waits this many seconds, then reopens the microphone itself. 1 second is a good starting point; raise it if the satellite still hears the end of its own reply. 0 keeps the satellite in charge.",
-          "enable_thinking": "Let reasoning models (qwen3, deepseek-r1) generate chain-of-thought before answering. Off by default — Assist needs final answers, not scratchpads. Internal reasoning blocks are always stripped from the displayed reply regardless of this setting. A model that cannot reason is refused here.",
+          "continue_conversation": "Reopen the microphone after a reply so you can answer without the wake word. Let the AI decide: only when the reply asks something.",
+          "follow_up_delay": "For satellites that play replies on another speaker: seconds to wait after the reply has finished before the microphone reopens. 0 = the satellite decides; 1 is a good start.",
+          "enable_thinking": "Let reasoning models think before they answer. Slower. The reasoning is never shown in the reply.",
           "max_tool_iterations": "Maximum tool uses per response (default: 10).",
-          "self_echo_filter": "For satellites whose replies play through a separate speaker: drop voice turns that repeat part of the reply just spoken, and fragments of one to three words heard while a speaker in the room was still playing it (a command or a yes/no is kept), so a follow-up does not loop on the reply. Mostly needed with a quiet gap of 0: above 0, AI Plugin reopens the microphone only once the room is quiet.",
-          "offline_fallback": "When the model server cannot be reached, the turn goes to Home Assistant's built-in Assist agent, so simple commands such as lights and timers still work. Only a turn where nothing has happened yet is handed over. For a minute after a failure, turns go straight to Assist instead of waiting for the server again.",
-          "show_panel": "Adds an AI Plugin page to the sidebar for administrators: status, recent turns, all settings, voice recognition, MCP servers, memory and the diary. Everything there can also be changed here.",
-          "timer_announce": "Voice timers are announced through Mic to MediaPlayer (or assist_satellite.announce) at expiry instead of ringing on the satellite. For satellites whose own speaker is silenced. Note: the device shows no timer LEDs in this mode.",
-          "feedback_loop_devices": "Satellites whose TTS plays through a separate speaker re-hear their own reply and re-trigger listening. Conversations on listed devices always end after one turn; all others honour the follow-up toggle.",
+          "self_echo_filter": "For satellites that play replies on another speaker: ignore turns that repeat the reply just spoken. Mostly needed when the quiet gap is 0.",
+          "offline_fallback": "If the model server can't be reached, Home Assistant's built-in Assist takes the turn, so lights and timers still work.",
+          "show_panel": "Adds an AI Plugin page to the admin sidebar: status, recent turns, settings, voice recognition, memory and diary.",
+          "timer_announce": "Announce finished timers through Mic to MediaPlayer instead of ringing on the satellite. The device then shows no timer LEDs.",
+          "timer_phone_speaker": "Where a timer set in the Companion app is also announced. Empty = notification on the phone only.",
+          "feedback_loop_devices": "Conversations on these satellites always end after one reply. For satellites that hear their own reply from another speaker.",
           "keep_alive": "How long Ollama keeps the model in VRAM after a request. Empty = server default (5m). Use -1 for always loaded.",
-          "prompt_warmup": "While nobody talks, the model server reads the voice prompt and tool list in after they changed (a restart, a tool added), so the next voice question does not wait for it. One request with a one-word reply, only when something changed. On the default, Ollama and servers on your own network (llama.cpp, LM Studio, vLLM, MLX) get it, Ollama's cloud and other services on the internet do not, since there it costs money. Always: also paid services. Never: no server.",
-          "cache_metrics": "Off by default. For successfully decoded OpenAI-compatible chat responses only (not native Ollama, failed HTTP requests, or invalid JSON), log reported prompt, cached and completion token counts at INFO, using n/a when unavailable. To see these lines when Home Assistant logs WARNING by default, set custom_components.ai_plugin.providers.openai_compat to info in the Home Assistant logger configuration. No prompt text, reply, tool data, names or keys are included in the metrics line.",
-          "prune_tool_schemas": "Drop unlikely discovery tools per message. Saves a few hundred tokens but defeats Ollama's prompt caching — leave off for lower latency.",
+          "voice_prompt_refresh_enabled": "While idle, send the voice prompt again at the interval below so the server keeps it cached. On Ollama the interval follows keep-alive.",
+          "voice_prompt_refresh_seconds": "Used only when the re-send above is on. Default 600 (10 minutes); 60 to 900 seconds.",
+          "prompt_warmup": "After the prompt or tools change, let the server read them in while idle, so the next question is fast. Default: Ollama and local servers, not paid services.",
+          "cache_metrics": "Log prompt, cached and reply token counts for OpenAI-compatible servers. Shows at logger level info for custom_components.ai_plugin.providers.openai_compat.",
+          "prune_tool_schemas": "Leave out unlikely tools per message. Saves tokens but breaks Ollama's prompt cache, so usually slower.",
           "response_timeout": "How long to wait for the AI before giving up.",
+          "wait_line_delay": "Seconds before a satellite says \"One second.\" while the answer is still coming. 0 = off. Very short values slow down fast answers.",
+          "wait_line_text": "What the wait line says. Empty = \"One second.\" in the pipeline's language.",
           "temperature": "Controls randomness. Lower = more focused, higher = more creative. Leave blank to use the model’s default.",
           "top_p": "Nucleus sampling threshold. Leave blank to use the model’s default.",
           "max_tokens": "Maximum number of tokens in the AI’s response. 0 or blank = no limit.",
-          "location_bias": "When the AI asks about local weather, nearby events, or restaurants here, the plugin scopes the web search to your home area instead of letting the model guess. Turn off to keep coordinates off the network.",
-          "location_entity": "Use this entity’s coordinates as your live location (zone, device tracker, or person). Leave blank to use Home Assistant’s home coordinates."
+          "location_bias": "Limit local web searches (weather, events, restaurants) to your home area. Off keeps your coordinates off the network.",
+          "location_entity": "Entity for your live location (zone, device tracker or person). Empty = Home Assistant's home location."
         }
       }
     },
@@ -200,12 +210,17 @@
           "offline_fallback": "Use Home Assistant Assist when the model server is down",
           "show_panel": "Show AI Plugin in the sidebar",
           "timer_announce": "Announce timers instead of on-device ring",
+          "timer_phone_speaker": "Speaker for timers set on a phone",
           "feedback_loop_devices": "Force-end conversations on these satellites",
           "keep_alive": "Ollama keep-alive (e.g. 30m, -1)",
+          "voice_prompt_refresh_enabled": "Re-send the voice prompt periodically",
+          "voice_prompt_refresh_seconds": "Re-send every (seconds)",
           "prompt_warmup": "Read the voice prompt in ahead",
           "cache_metrics": "Log prompt-cache token counts",
           "prune_tool_schemas": "Prune tool schemas per message",
           "response_timeout": "Timeout (seconds)",
+          "wait_line_delay": "Wait line after (seconds)",
+          "wait_line_text": "Wait line wording",
           "temperature": "Temperature",
           "top_p": "Top P",
           "max_tokens": "Max tokens (output)",
@@ -217,30 +232,35 @@
           "context_window": "Maximum context your model supports. Check your model's documentation.",
           "summarization_enabled": "When conversations get long, AI Plugin summarizes older messages to preserve memory.",
           "voice_mode": "Shorter responses optimized for text-to-speech.",
-          "continue_conversation": "Whether the satellite reopens its microphone after a spoken reply, so you can answer without the wake word. Always: after every reply. Let the AI decide: only when the reply ends with a question — the model is told to ask one only when it needs your answer. Never: every turn ends after the reply. Close phrases (\"stop\", \"that's all\") and the feedback-loop guards end the conversation in every mode. Listen duration is set on the satellite (silence/VAD timeout).",
-          "follow_up_delay": "For satellites whose replies play on separate speakers (Google/Cast, Mic to MediaPlayer): the satellite reopens its microphone when its OWN playback ends, about a second before the room actually goes quiet, and records the tail of its own reply. Above 0, AI Plugin takes over — it ends the turn, waits until its reply has finished playing plus a fixed 1-second settle, waits this many seconds, then reopens the microphone itself. 1 second is a good starting point; raise it if the satellite still hears the end of its own reply. 0 keeps the satellite in charge.",
-          "enable_thinking": "Let reasoning models (qwen3, deepseek-r1) generate chain-of-thought before answering. Off by default — Assist needs final answers, not scratchpads. Internal reasoning blocks are always stripped from the displayed reply regardless of this setting. A model that cannot reason is refused here.",
+          "continue_conversation": "Reopen the microphone after a reply so you can answer without the wake word. Let the AI decide: only when the reply asks something.",
+          "follow_up_delay": "For satellites that play replies on another speaker: seconds to wait after the reply has finished before the microphone reopens. 0 = the satellite decides; 1 is a good start.",
+          "enable_thinking": "Let reasoning models think before they answer. Slower. The reasoning is never shown in the reply.",
           "max_tool_iterations": "Maximum tool uses per response (default: 10).",
-          "self_echo_filter": "For satellites whose replies play through a separate speaker: drop voice turns that repeat part of the reply just spoken, and fragments of one to three words heard while a speaker in the room was still playing it (a command or a yes/no is kept), so a follow-up does not loop on the reply. Mostly needed with a quiet gap of 0: above 0, AI Plugin reopens the microphone only once the room is quiet.",
-          "offline_fallback": "When the model server cannot be reached, the turn goes to Home Assistant's built-in Assist agent, so simple commands such as lights and timers still work. Only a turn where nothing has happened yet is handed over. For a minute after a failure, turns go straight to Assist instead of waiting for the server again.",
-          "show_panel": "Adds an AI Plugin page to the sidebar for administrators: status, recent turns, all settings, voice recognition, MCP servers, memory and the diary. Everything there can also be changed here.",
-          "timer_announce": "Voice timers are announced through Mic to MediaPlayer (or assist_satellite.announce) at expiry instead of ringing on the satellite. For satellites whose own speaker is silenced. Note: the device shows no timer LEDs in this mode.",
-          "feedback_loop_devices": "Satellites whose TTS plays through a separate speaker re-hear their own reply and re-trigger listening. Conversations on listed devices always end after one turn; all others honour the follow-up toggle.",
+          "self_echo_filter": "For satellites that play replies on another speaker: ignore turns that repeat the reply just spoken. Mostly needed when the quiet gap is 0.",
+          "offline_fallback": "If the model server can't be reached, Home Assistant's built-in Assist takes the turn, so lights and timers still work.",
+          "show_panel": "Adds an AI Plugin page to the admin sidebar: status, recent turns, settings, voice recognition, memory and diary.",
+          "timer_announce": "Announce finished timers through Mic to MediaPlayer instead of ringing on the satellite. The device then shows no timer LEDs.",
+          "timer_phone_speaker": "Where a timer set in the Companion app is also announced. Empty = notification on the phone only.",
+          "feedback_loop_devices": "Conversations on these satellites always end after one reply. For satellites that hear their own reply from another speaker.",
           "keep_alive": "How long Ollama keeps the model in VRAM after a request. Empty = server default (5m). Use -1 for always loaded.",
-          "prompt_warmup": "While nobody talks, the model server reads the voice prompt and tool list in after they changed (a restart, a tool added), so the next voice question does not wait for it. One request with a one-word reply, only when something changed. On the default, Ollama and servers on your own network (llama.cpp, LM Studio, vLLM, MLX) get it, Ollama's cloud and other services on the internet do not, since there it costs money. Always: also paid services. Never: no server.",
-          "cache_metrics": "Off by default. For successfully decoded OpenAI-compatible chat responses only (not native Ollama, failed HTTP requests, or invalid JSON), log reported prompt, cached and completion token counts at INFO, using n/a when unavailable. To see these lines when Home Assistant logs WARNING by default, set custom_components.ai_plugin.providers.openai_compat to info in the Home Assistant logger configuration. No prompt text, reply, tool data, names or keys are included in the metrics line.",
-          "prune_tool_schemas": "Drop unlikely discovery tools per message. Saves a few hundred tokens but defeats Ollama's prompt caching — leave off for lower latency.",
+          "voice_prompt_refresh_enabled": "While idle, send the voice prompt again at the interval below so the server keeps it cached. On Ollama the interval follows keep-alive.",
+          "voice_prompt_refresh_seconds": "Used only when the re-send above is on. Default 600 (10 minutes); 60 to 900 seconds.",
+          "prompt_warmup": "After the prompt or tools change, let the server read them in while idle, so the next question is fast. Default: Ollama and local servers, not paid services.",
+          "cache_metrics": "Log prompt, cached and reply token counts for OpenAI-compatible servers. Shows at logger level info for custom_components.ai_plugin.providers.openai_compat.",
+          "prune_tool_schemas": "Leave out unlikely tools per message. Saves tokens but breaks Ollama's prompt cache, so usually slower.",
           "response_timeout": "How long to wait for the AI before giving up.",
+          "wait_line_delay": "Seconds before a satellite says \"One second.\" while the answer is still coming. 0 = off. Very short values slow down fast answers.",
+          "wait_line_text": "What the wait line says. Empty = \"One second.\" in the pipeline's language.",
           "temperature": "Controls randomness. Lower = more focused, higher = more creative. Leave blank to use the model's default.",
           "top_p": "Nucleus sampling threshold. Leave blank to use the model's default.",
           "max_tokens": "Maximum number of tokens in the AI's response. 0 or blank = no limit.",
-          "location_bias": "When the AI asks about local weather, nearby events, or restaurants here, the plugin scopes the web search to your home area instead of letting the model guess. Turn off to keep coordinates off the network.",
-          "location_entity": "Use this entity's coordinates as your live location (zone, device tracker, or person). Leave blank to use Home Assistant's home coordinates."
+          "location_bias": "Limit local web searches (weather, events, restaurants) to your home area. Off keeps your coordinates off the network.",
+          "location_entity": "Entity for your live location (zone, device tracker or person). Empty = Home Assistant's home location."
         }
       },
       "mcp_servers": {
         "title": "MCP Servers",
-        "description": "Connect AI Plugin to more tools via the Model Context Protocol (MCP), for example time, web pages or a memory of your own. Home Assistant's own tools (devices, sensors, exposed scripts, to-do lists) are built in and need no server here.\n\nConfigured servers:\n{servers}",
+        "description": "Connect more tools through MCP servers. Home Assistant's own tools are built in and need no server.\n\nConfigured servers:\n{servers}",
         "data": {
           "mcp_action": "What would you like to do?"
         },
@@ -267,7 +287,7 @@
       },
       "mcp_add_http": {
         "title": "Add HTTP MCP Server",
-        "description": "For Home Assistant's built-in MCP endpoint:\n  URL: http://YOUR-HA-IP:8123/api/mcp\n  Token: create a Long-lived access token in your HA profile (bottom of the page).",
+        "description": "Home Assistant's own MCP endpoint:\n  URL: http://YOUR-HA-IP:8123/api/mcp\n  Token: a long-lived access token from your HA profile.",
         "data": {
           "mcp_url": "Server URL",
           "mcp_token": "Bearer token (optional)"
@@ -333,7 +353,7 @@
       },
       "voice_id": {
         "title": "Voice recognition",
-        "description": "Recognises who is speaking on voice turns that reach the AI, so each person gets their own memory. Only voice fingerprints are stored, never audio. It is not a security feature and never authorises actions.\n\n{status}",
+        "description": "Recognises who is speaking, so each person gets their own memory. Stores voice fingerprints, never audio. Not a security feature.\n\n{status}",
         "menu_options": {
           "voice_id_settings": "Settings",
           "voice_id_enroll": "Enroll a voice",
@@ -342,7 +362,7 @@
       },
       "voice_id_settings": {
         "title": "Voice recognition settings",
-        "description": "Turning this on downloads the voice model once (about 13 MB) and switches this integration's Assist pipelines to a speech-to-text pass-through that keeps a copy of each command's audio in memory for 30 seconds. Turning it off switches them back. With it on, a word or two transcribed from music that woke a satellite gets no answer: nobody known is speaking, music is playing in the room, and the microphone stayed open for at least 6 seconds.",
+        "description": "Downloads a 13 MB voice model once and switches this integration's Assist pipelines to a pass-through that keeps each command's audio in memory for 30 s. Off switches them back.",
         "data": {
           "voice_id_enabled": "Recognise voices",
           "voice_id_voice_enroll": "Allow starting enrollment by voice (\"learn my voice, I am Anna\")",
@@ -356,7 +376,7 @@
       },
       "voice_id_enroll": {
         "title": "Enroll a voice",
-        "description": "Choose who is enrolling and where. The satellite then introduces itself and asks eight short questions. Answer each in a full sentence; nothing said is carried out as a command. Say \"stop\" to end early. Repeat on a satellite of another type (for example the bathroom) for better recognition there.",
+        "description": "Pick who enrolls and on which satellite. Answer its eight questions in full sentences; say \"stop\" to end early. Nothing said is carried out.",
         "data": {
           "person": "Person",
           "satellite": "Satellite"
@@ -371,7 +391,7 @@
       },
       "memory": {
         "title": "Memory",
-        "description": "What the assistant remembers: facts you ask it to keep, the conversation on a satellite between turns, and a diary of earlier conversations that it can recall later on any device.",
+        "description": "Saved facts, the conversation on each satellite, and a diary of earlier conversations.",
         "data": {
           "memory_enabled": "Long-term memory",
           "conversation_memory_minutes": "Remember a satellite's conversation for (minutes)",
@@ -380,16 +400,16 @@
           "diary_share": "Share conversations between people"
         },
         "data_description": {
-          "memory_enabled": "The remember, recall and forget tools and the saved facts the model reads each turn. Turn this off if you bring your own memory, for example through an MCP server. Saved facts are kept and come back when you turn it on again.",
-          "conversation_memory_minutes": "How long a voice satellite remembers what was said, counted from the last turn. Within this time a follow-up such as \"and in the bedroom?\" still knows what it belongs to; after it, the next request starts a new conversation. 0 starts over whenever Home Assistant starts a new conversation, after a few minutes of quiet. Longer memory means longer prompts, which are summarized when they grow too long. Only for voice satellites: the Companion app and the Assist panel keep Home Assistant's own conversations. Default 15.",
-          "diary_enabled": "Ten minutes after a conversation goes quiet, the model writes a few short notes about it: what was asked and the details it gave, such as recipe steps, amounts, names or plans. Device commands, greetings and small talk are left out. On later turns the notes closest to what is said are added to the prompt, so \"how do I start the stir-fry again?\" works hours or days later, from any satellite or the app. A small search model (about 40 MB) is downloaded once; until then notes are found by their words. Notes stay in the Home Assistant configuration folder. Say \"forget our conversations\" to delete your own.",
+          "memory_enabled": "Remember, recall and forget tools plus saved facts. Turn off if you bring your own memory; saved facts are kept.",
+          "conversation_memory_minutes": "How long a satellite keeps the conversation after the last turn, so follow-ups still make sense. 0 = Home Assistant's default. Default 15.",
+          "diary_enabled": "After a conversation the model writes short notes (recipes, amounts, plans) and recalls them later on any device. Say \"forget our conversations\" to delete yours.",
           "diary_days": "Older notes are deleted. Default 30.",
-          "diary_share": "Each note records whose conversation it was: the person recognised by voice, or the person signed in to the app. Off: everyone is shown only their own notes and those of voices that were not recognised. On: everyone's notes can come up in every conversation, always marked with whose conversation it was."
+          "diary_share": "Off: everyone sees only their own notes. On: all notes can come up in any conversation, marked with whose they were."
         }
       },
       "tools": {
         "title": "Tools",
-        "description": "What the assistant does itself besides controlling devices. Switch a feature off if you bring your own, for example a script or an MCP server for timers, alarms or announcements: its tools and rules leave the prompt, its shortcuts stand down, and a tool of the same name on an MCP server gets the call. Web search, long-term memory and voice recognition have their own pages.",
+        "description": "Built-in features besides device control. Switch one off to use your own script or MCP server for it instead.",
         "data": {
           "tool_timers": "Timers",
           "tool_alarms": "Alarms, reminders and commands for later",
@@ -397,16 +417,18 @@
           "tool_messages": "Messages to phones and rooms",
           "tool_broadcast": "Announcements",
           "tool_move_music": "Move music to another room",
-          "tool_find_phone": "Find my phone"
+          "tool_find_phone": "Find my phone",
+          "tool_lists": "New lists"
         },
         "data_description": {
           "tool_timers": "\"Set a timer for 10 minutes\": a voice timer on the satellite, with pause, add time and \"how long left\".",
-          "tool_alarms": "\"Wake me up at 7\", \"remind me tomorrow at 6 to take out the trash\", \"turn off the light in 30 minutes\". Kept across restarts; a reminder also goes to the phone of the person it is for. Alarms and reminders already set still ring when this is off.",
-          "tool_calendar": "\"What's on tomorrow?\", \"Put the dentist on my calendar for Friday at 10\" and \"cancel the dentist on Friday\", in calendars exposed to Assist. Off, Home Assistant's own calendar reading is used.",
+          "tool_alarms": "\"Wake me at 7\", \"remind me tomorrow at 6\", \"lights off in 30 minutes\". Alarms already set still ring when this is off.",
+          "tool_calendar": "\"What's on tomorrow?\", add and cancel events in calendars exposed to Assist. Off = Home Assistant's own calendar tool.",
           "tool_messages": "\"Tell Anna dinner is ready\" goes to Anna's phone; \"tell the kitchen ...\" is spoken on the satellite there.",
-          "tool_broadcast": "\"Announce that dinner is ready\" is spoken on the satellites in all other rooms. Off, Home Assistant's own announcement tool is left out too, so your own announcement script gets the request.",
+          "tool_broadcast": "\"Announce that dinner is ready\" on the satellites in all other rooms. Off leaves the request to your own script.",
           "tool_move_music": "\"Move the music to the bedroom\". Needs Music Assistant.",
-          "tool_find_phone": "\"Where is my phone?\" rings the phone of the person asking."
+          "tool_find_phone": "\"Where is my phone?\" rings the phone of the person asking.",
+          "tool_lists": "\"Make a hardware store list with screws\" creates a new to-do list, exposed to Assist, with the items on it. Lists are never deleted by voice."
         }
       }
     },

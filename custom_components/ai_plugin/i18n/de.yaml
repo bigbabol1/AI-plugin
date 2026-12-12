@@ -81,6 +81,13 @@ templates:
   message_cancelled: "Okay, nichts gesendet."
   schedule_not_changed: "Ich habe nichts geändert. Sag mir die neue Zeit, dann stelle ich sie ein."
   schedule_switched_off: "Wecker und Erinnerungen kann ich hier nicht stellen, es wurde also nichts gestellt."
+  schedule_not_set: "Das konnte ich nicht einstellen, es gibt also keine Erinnerung."
+  list_not_added: "Das konnte ich nicht auf die Liste setzen, es wurde also nichts hinzugefügt."
+  list_added: "Ich habe sie auf die Liste {label} gesetzt."
+  music_moved: "Die Musik läuft jetzt in {label}."
+  music_nothing_to_move: "Gerade läuft nichts, also gibt es nichts zu verschieben."
+  music_already_there: "Sie läuft schon in {label}."
+  music_no_speaker: "In {label} gibt es keinen Lautsprecher."
 keywords:
   time_now:      ["wie spät ist es", "wie viel uhr ist es", "wieviel uhr ist es", "sag mir die uhrzeit", "wie spät"]
   sun_set:       ["sonnenuntergang", "wann geht die sonne unter", "wann ist sonnenuntergang"]
@@ -90,6 +97,9 @@ keywords:
   narration:     ["ich prüfe", "ich überprüfe", "ich checke", "ich suche nach", "ich schaue", "ich sehe nach", "ich frage"]
 
 patterns:
+  # A diary note about the weather: never kept, whatever the writer does.
+  diary_weather:
+    - '\b\w*wetter(?:bericht|vorhersage|lage|aussichten|daten)?\b|\b\w*vorhersage\b|\b(?:höchst|tiefst)(?:wert|temperatur)\w*'
   # Where a message's recipient is named; (?P<name>) is the word heard there.
   message_target:
     - '^(?:bitte\s+)?(?:schreib(?:e)?|sag|schick(?:e)?)\s+(?:(?:eine\s+)?nachricht\s+an\s+)?(?P<name>[a-zäöüß][\w\x27’]*)\b'
@@ -171,6 +181,15 @@ patterns:
   # Words for a reminder or alarm, to tell such a claim from one about a calendar entry.
   schedule_thing:
     - '\b(?:erinnerung(?:en)?|wecker|alarme?)\b'
+  # The assistant saying it set a reminder or will remind (first person only, so a
+  # listing such as "you have a reminder set" never matches).
+  schedule_set_claim:
+    - '\bich\s+erinnere?\s+dich\b'
+    - '\bich\s+werde\s+dich\b.*\berinnern\b'
+    - '\bich\s+(?:habe|hab)\s+(?:dir\s+)?(?:eine|die|deine|einen|den|deinen)\s+(?:\w+\s+)?(?:erinnerung|wecker|alarm)\b'
+  # A request to put things on a to-do list.
+  list_add_request:
+    - '\b(?:setz|setze|f[üu]g|f[üu]ge|schreib|schreibe|pack|packe|trag|trage)\b.*\b\w*listen?\b'
   # A user correcting something they just asked for: a new reminder then replaces its old twin.
   schedule_correction:
     - '\b(?:mein\s+fehler|eigentlich|stattdessen|ich\s+meinte|sorry|entschuldigung|korrektur|falsch|änder\w*|verschieb\w*|aktualisier\w*)\b'
@@ -184,9 +203,15 @@ patterns:
     - '\b(?:hierher|hierhin|hier\s+her)\b'
     - '\bin\s+(?:diesen\s+raum|dieses\s+zimmer)\b'
     - '(?<!\bvon\s)\b(?:hier|in\s+diesem\s+(?:raum|zimmer))(?:\s+(?:bitte|jetzt))?[\s.!?]*$'
+  # A plain request to move the music, with the room it goes to (group area) or
+  # a word for here; handled before the model (shortcuts.media.match_move_music).
+  move_music_request:
+    - '^(?:bitte\s+|kannst\s+du\s+)?(?:verschieb|verschiebe|bring|bringe|nimm|hol|hole|schieb|schiebe)\s+(?:die\s+|meine\s+)?(?:musik|wiedergabe|playlist)(?:\s+(?:aus\s+dem|aus\s+der|vom|von\s+der|im|in\s+der)\s+[\wäöüß\s''-]+?)?(?:\s+(?:ins|in\s+den|in\s+die|in\s+das|nach|zum|zur|in)\s+(?P<area>(?!diesen\b|dieses\b)[\wäöüß\s''-]+?))?(?:\s+(?:hierher|hierhin|hier\s*hin|zu\s+mir|her|hier|in\s+diesen\s+raum|in\s+dieses\s+zimmer))?(?:\s+bitte)?\s*[.!?]*$'
+    - '^(?:kann|soll|lass)\s+(?:mir\s+)?(?:die\s+)?musik\s+(?:mir\s+)?(?:(?:hierher|hier\s*hin|hier)\s+)?(?:folgen|mitkommen)(?:\s+(?:hierher|hier))?\s*[.!?]*$'
   # A reply saying something was done. With nothing done, it is replaced by err_action_failed.
   action_done_claim:
-    - '(?:^|[.!?,]\s+)ich\s+habe\s+(?!.*\b(?:nicht|nichts|kein\w*)\b).*\b(?:durchgesagt|angekündigt|verschoben|hinzugefügt|entfernt|gelöscht|ausgeschaltet|eingeschaltet|angeschaltet|abgeschaltet|gedimmt|pausiert|gestoppt|gestartet|abgespielt|geändert|erledigt)\b'
+    - '(?:^|[.!?,]\s+)ich\s+habe\s+(?!.*\b(?:nicht|nichts|kein\w*)\b).*\b(?:durchgesagt|angekündigt|verschoben|hinzugefügt|entfernt|gelöscht|ausgeschaltet|eingeschaltet|angeschaltet|abgeschaltet|gedimmt|pausiert|gestoppt|gestartet|abgespielt|geändert|erledigt|erstellt|angelegt)\b'
+    - '(?:^|[.!?,]\s+)ich\s+habe\s+(?!.*\b(?:nicht|nichts|kein\w*)\b).*\b\w*liste\b.*\bgesetzt\b'
   # Music in a second room as well, which the plugin cannot do: "also play in the bathroom".
   second_room:
     - '\b(?:spiel\w*|abspielen)\b.*\b(?:auch|zus[äa]tzlich)\s+(?:im|in|auf|hier|dort|da)\b'
@@ -242,11 +267,11 @@ patterns:
   # Talk in the room after a false wake, or words for the assistant? A clause
   # that starts like a question or an instruction is for the assistant.
   talk_addressed_start:
-    - '^(?:bitte\s+|hey\s+|ok(?:ay)?\s+)?(?:wer|was|wann|wo|wohin|woher|warum|wieso|weshalb|wie|welche[rsnm]?|ist|sind|hast|hat|kannst|kann|gibt|wird|bist|schalte?|mach|mache|stell|stelle|setz|setze|dreh|drehe|spiel|spiele|erinner|erinnere|sag|sage|merk|merke|f[üu]g|f[üu]ge|ruf|rufe|zeig|zeige|[öo]ffne|schlie(?:ß|ss)e?|starte?|stopp?e?)\b'
+    - '^(?:bitte\s+|hey\s+|ok(?:ay)?\s+)?(?:wer|was|wann|wo|wohin|woher|warum|wieso|weshalb|wie|welche[rsnm]?|ist|sind|hast|hat|kannst|kann|gibt|wird|bist|schalte?|mach|mache|stell|stelle|setz|setze|dreh|drehe|spiel|spiele|erinner|erinnere|sag|sage|merk|merke|f[üu]g|f[üu]ge|erstell|erstelle|leg|lege|ruf|rufe|zeig|zeige|[öo]ffne|schlie(?:ß|ss)e?|starte?|stopp?e?|schreib|schreibe|schick|schicke|sende|frag|frage|gib|lass|informier|informiere|benachrichtige|berechne|rechne|erkl[äa]re?|[üu]bersetze?|vergleiche?|empfiehl|sch[äa]tze?|beschreibe?|buchstabiere?|fasse)\b'
   # Anywhere in a turn: asking politely, or naming something the assistant
   # looks after.
   talk_addressed_anywhere:
-    - '\b(?:bitte|kannst\s+du|k[öo]nntest\s+du|ich\s+m[öo]chte|ich\s+will|licht(?:er)?|lampen?|timer|wecker|musik|radio|wetter|temperatur|heizung|fernseher|lautst[äa]rke|einkaufsliste|erinnerung|kalender|drucker|rollos?|jalousien?|heller|dunkler|lauter|leiser|w[äa]rmer|k[äa]lter)\b'
+    - '\b(?:bitte|nachricht(?:en)?|bescheid|kannst\s+du|k[öo]nntest\s+du|ich\s+m[öo]chte|ich\s+will|licht(?:er)?|lampen?|timer|wecker|musik|radio|wetter|temperatur|heizung|fernseher|lautst[äa]rke|\w*listen?|erinnerung|kalender|drucker|rollos?|jalousien?|heller|dunkler|lauter|leiser|w[äa]rmer|k[äa]lter)\b'
   # A short turn that greets, thanks or talks about oneself is said to the
   # assistant too ("Thanks.", "I'm home."); only short turns are checked.
   talk_social:

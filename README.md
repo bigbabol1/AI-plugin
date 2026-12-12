@@ -310,6 +310,9 @@ Timers are first-class tools: `start_timer`, `cancel_timer`, `pause_timer`, `unp
 - **Announce mode** (Advanced → *Announce timers instead of on-device ring*). HA's TimerManager calls the plugin back when the timer expires. The plugin then plays a localized announcement ("Timer pasta is up.") through `mic_to_mediaplayer.announce` if that integration is installed, and `assist_satellite.announce` otherwise. It works on **any** device, including satellites whose own speaker is silenced or that have no timer firmware.
   - Trade-off: no countdown LEDs and no local ring.
   - Like all HA voice timers, these do not survive an HA restart.
+- **Timers set on a phone.** A phone cannot ring a voice timer, so a timer set in the Companion app always goes the announce-mode way, whatever the setting. When it runs out it arrives on that phone as a notification, and is also announced on the speaker chosen under Advanced → *Speaker for timers set on a phone*: a satellite speaks in its own Assist voice, a media player in your preferred assistant's voice.
+
+Every running and paused timer shows on the **Timers** card of the AI Plugin sidebar page, counting down, with its satellite and room, and a button to pause, resume or cancel it. Home Assistant 2026.12 keeps timers in two places, its timer manager and each satellite's timer list; the card and the timer tools cover both, and work on older versions too. Every user sees the card, because a timer belongs to a satellite rather than a person.
 
 ### Long-term memory
 
@@ -419,6 +422,7 @@ On a 7–12B model, latency is won or lost in three places:
 | Read the voice prompt in ahead | Ollama and servers on your network | After the voice prompt or tool list changed, the server reads it in while nobody talks: one request with a one-word reply. Not sent to Ollama's cloud or other internet services unless set to *Always*. |
 | Prune tool schemas | off | Per-message schema pruning. Defeats the prefix cache, so leave it off. |
 | Announce timers | off | Timer completions play on a media player instead of the on-device ring |
+| Speaker for timers set on a phone | empty | A satellite or media player that also announces a timer set in the Companion app |
 | Long-term memory | on | `remember` / `recall` / `forget` and the saved facts. Off if you bring your own memory; saved facts are kept (see [Long-term memory](#long-term-memory)) |
 | Remember a satellite's conversation | `15` min | How long a satellite keeps its conversation between turns (0–360). 0 starts over with each new Home Assistant conversation |
 | Remember earlier conversations | on | The diary (see [Remembering earlier conversations](#remembering-earlier-conversations)) |

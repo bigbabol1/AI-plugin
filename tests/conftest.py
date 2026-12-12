@@ -401,11 +401,17 @@ class _Store:
     async def async_remove(self):
         self.data = None
 
+    def async_delay_save(self, data_func, delay=0):
+        import copy
+
+        self.data = copy.deepcopy(data_func())
+
 
 _storage_mod = _make_module("homeassistant.helpers.storage", Store=_Store)
 _event_mod = _make_module(
     "homeassistant.helpers.event",
     async_track_point_in_utc_time=MagicMock(),
+    async_track_state_change_event=MagicMock(),
     async_call_later=MagicMock(),
 )
 _aiohttp_client_mod = _make_module(
@@ -440,6 +446,9 @@ _make_module("homeassistant.util.ulid", ulid_now=lambda: str(_uuid.uuid4()))
 _make_module(
     "homeassistant.util.dt",
     utcnow=lambda: _dt.datetime.now(_dt.timezone.utc),
+    now=lambda: _dt.datetime.now().astimezone(),
+    as_local=lambda d: d.astimezone(),
+    parse_datetime=lambda s: _dt.datetime.fromisoformat(s) if s else None,
     UTC=_dt.timezone.utc,
 )
 

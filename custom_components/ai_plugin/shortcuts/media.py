@@ -296,3 +296,18 @@ async def async_try_media_shortcut(
         ", ".join(target_ids),
     )
     return (True, "")
+
+
+def match_move_music(message: str) -> str | None:
+    """A plain "move the music …" request: the room it is to go to as said
+    ("" when no room is named, as in "move the music here"), or None when the
+    message is not one. Any of the plugin's languages."""
+    from ..i18n import SUPPORTED_LANGS, L  # noqa: PLC0415
+
+    text = (message or "").strip().lower()
+    for code in SUPPORTED_LANGS:
+        for rx in L.pattern_list("move_music_request", code):
+            match = rx.match(text)
+            if match:
+                return (match.groupdict().get("area") or "").strip()
+    return None

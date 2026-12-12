@@ -861,8 +861,26 @@ async def test_a_lights_turn_that_also_set_a_reminder_keeps_its_voice(track) -> 
         ChatResponse(content="Dimmed, and I will remind you.", tool_calls=[]),
     )
     with patch.object(core, "_any_actuator_success", return_value=True):
-        reply = await orch.async_process("Dim the lights and remind me about tea in 5 minutes", "c4", "en")
+        reply = await orch.async_process(
+            "Dim the lights and remind me about tea in 5 minutes", "c4", "en", device_id=SAT
+        )
+    assert [job.text for job in orch._scheduler.jobs()] == ["tea"]
     assert reply == "Dimmed, and I will remind you."
+
+
+async def test_a_reminder_promised_but_not_set_is_not_claimed(track) -> None:
+    """Nowhere to deliver it: "I will remind you" would be a promise nothing keeps."""
+    orch, _ = _wired()
+    _chatting(
+        orch,
+        ChatResponse(content=None, tool_calls=[
+            ToolCall(id="c1", name="set_reminder", arguments={"text": "tea", "in_minutes": 5}),
+        ]),
+        ChatResponse(content="Okay, I will remind you about the tea.", tool_calls=[]),
+    )
+    reply = await orch.async_process("Remind me about tea in 5 minutes", "c6", "en")
+    assert orch._scheduler.jobs() == []
+    assert reply == L.template("schedule_not_set", "en")
 
 
 async def test_stop_reaches_the_alarm_before_the_media_shortcut(track, announce) -> None:

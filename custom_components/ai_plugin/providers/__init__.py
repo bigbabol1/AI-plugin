@@ -17,6 +17,44 @@ _LOGGER = logging.getLogger(__name__)
 # ── Tool call data structures ─────────────────────────────────────────────────
 
 
+def result_ok(text: object) -> bool:
+    """Whether a tool's text result says the call did what was asked. Tools
+    put a failure or refusal in square brackets ("[Not set: …]"); MCP errors
+    are turned into that form by the MCP client."""
+    return not str(text or "").lstrip().startswith("[")
+
+
+class ToolResult(str):
+    """A tool's text result that also carries whether the call worked, for a
+    result whose text alone cannot say it (several calls joined into one)."""
+
+    ok: bool
+
+    def __new__(cls, text: str, ok: bool | None = None) -> ToolResult:
+        obj = super().__new__(cls, text)
+        obj.ok = result_ok(text) if ok is None else bool(ok)
+        return obj
+
+
+def tool_ok(result: object) -> bool:
+    """Whether ``result`` (a ToolResult or plain text) worked."""
+    return result.ok if isinstance(result, ToolResult) else result_ok(result)
+
+
+# The key a tool-result message carries its outcome under. It is ours, not
+# the API's: _wire_messages takes it out before a request goes to a server.
+OK_KEY = "_ok"
+
+
+def wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``messages`` as a model server may see them: without our own keys."""
+    return [
+        {k: v for k, v in m.items() if k != OK_KEY} if OK_KEY in m else m
+        for m in messages
+    ]
+
+
+
 @dataclass
 class ToolCall:
     """A single tool-call request from the LLM."""
@@ -47,11 +85,14 @@ class ToolCall:
         }
 
     def to_tool_result_message(self, result: str) -> dict[str, Any]:
-        """Return the tool result message to append after executing the call."""
+        """Return the tool result message to append after executing the call.
+        It records whether the call worked (OK_KEY), which never reaches the
+        model."""
         return {
             "role": "tool",
             "tool_call_id": self.id,
-            "content": result,
+            "content": str(result),
+            OK_KEY: tool_ok(result),
         }
 
 

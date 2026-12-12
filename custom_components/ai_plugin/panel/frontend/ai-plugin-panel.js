@@ -20,11 +20,12 @@ const TABS = [
 const ADVANCED_GROUPS = {
   model: [
     ["Model tuning", ["context_window", "enable_thinking", "temperature", "top_p", "max_tokens",
-      "keep_alive", "max_tool_iterations", "response_timeout", "prune_tool_schemas", "summarization_enabled"]],
+      "keep_alive", "voice_prompt_refresh_enabled", "voice_prompt_refresh_seconds", "max_tool_iterations",
+      "response_timeout", "prune_tool_schemas", "summarization_enabled"]],
   ],
   dialog: [
     ["Conversation", ["system_prompt", "voice_mode", "continue_conversation", "follow_up_delay"]],
-    ["Satellites", ["self_echo_filter", "timer_announce", "feedback_loop_devices", "offline_fallback"]],
+    ["Satellites", ["self_echo_filter", "wait_line_delay", "wait_line_text", "timer_announce", "timer_phone_speaker", "feedback_loop_devices", "offline_fallback"]],
     ["Location", ["location_bias", "location_entity"]],
     ["This page", ["show_panel"]],
   ],
@@ -40,6 +41,15 @@ const ago = (iso) => {
   if (s < 3600) return `${Math.round(s / 60)}m ago`;
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
+};
+
+// Seconds as a kitchen-timer clock: 4:05, 1:02:09.
+const clock = (secs) => {
+  const t = Math.max(0, Math.round(secs));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const s = String(t % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 };
 
 const when = (iso) => {
@@ -209,6 +219,12 @@ main { margin-top: 18px; display: grid; gap: 16px; }
 .bar .track { height: 6px; border-radius: 6px; background: rgba(255,255,255,.06); overflow: hidden; }
 .bar .fill { height: 100%; border-radius: 6px; background: var(--cyan); opacity: .8; }
 .bar.amber .fill { background: var(--amber); }
+.item.timer { align-items: center; }
+.timer .clock { font-family: var(--mono); font-size: 22px; font-weight: 600; color: #eef5ff; min-width: 92px; }
+.timer.paused .clock { color: var(--amber); }
+.timer .track { height: 4px; border-radius: 4px; background: rgba(255,255,255,.06); overflow: hidden; margin-top: 6px; }
+.timer .fill { height: 100%; border-radius: 4px; background: var(--cyan); opacity: .8; }
+.timer.paused .fill { background: var(--amber); }
 .bar em { font-style: normal; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .feed { display: grid; gap: 10px; max-height: 620px; overflow: auto; padding-right: 4px; }
@@ -396,12 +412,14 @@ class AIPluginPanel extends HTMLElement {
 
   connectedCallback() {
     this._timer = setInterval(() => this._tick(), 5000);
+    this._clock = setInterval(() => this._tickClocks(), 1000);
     this._vis = () => document.visibilityState === "visible" && this._tick();
     document.addEventListener("visibilitychange", this._vis);
   }
 
   disconnectedCallback() {
     clearInterval(this._timer);
+    clearInterval(this._clock);
     document.removeEventListener("visibilitychange", this._vis);
   }
 
@@ -468,6 +486,7 @@ class AIPluginPanel extends HTMLElement {
   async _loadStatus() {
     try {
       this._status = await this._ws("ai_plugin/status");
+      this._statusAt = Date.now();
     } catch (e) {
       this._status = { error: e.message || String(e) };
     }
@@ -505,6 +524,17 @@ class AIPluginPanel extends HTMLElement {
       await this._loadStatus();
       this._renderMain();
       this._renderHeaderStatus();
+    }
+  }
+
+  // Running timers count down every second between the 5-second refreshes,
+  // without re-rendering the page.
+  _tickClocks() {
+    for (const el of this.shadowRoot.querySelectorAll(".timer[data-end]")) {
+      const left = (+el.dataset.end - Date.now()) / 1000;
+      el.querySelector(".clock").textContent = clock(left);
+      const fill = el.querySelector(".fill");
+      if (fill && +el.dataset.total) fill.style.width = `${Math.max(0, Math.min(100, (left / +el.dataset.total) * 100))}%`;
     }
   }
 
@@ -706,6 +736,7 @@ class AIPluginPanel extends HTMLElement {
         <div class="tile v"><b>${s.diary_notes}</b><span>Diary notes</span></div>
         <div class="tile"><b>${s.scheduled}</b><span>Scheduled</span></div>
       </div>
+      ${this._timersCard(s)}
       <div class="cols">
         <div class="card"><h2>Tool usage</h2><div class="sub">Since the last start.</div>
           ${Object.keys(tools).length ? `<div class="bars">${Object.entries(tools).map(([k, v]) => `<div class="bar"><em>${esc(k)}</em><div class="track"><div class="fill" style="width:${(v / tmax) * 100}%"></div></div><span>${v}</span></div>`).join("")}</div>` : `<div class="empty">No tools used yet</div>`}
@@ -900,6 +931,25 @@ class AIPluginPanel extends HTMLElement {
     </div>`;
   }
 
+  // Voice timers have no entity in Home Assistant, so this card is the one
+  // place they show. Every user sees and controls them (api.ws_timer).
+  _timersCard(s) {
+    const at = this._statusAt || Date.now();
+    const rows = (s.timers || []).map((t) => {
+      const where = [t.device, t.area].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join(" · ");
+      const pct = t.total ? Math.max(0, Math.min(100, (t.left / t.total) * 100)) : 0;
+      return `<div class="item timer ${t.running ? "" : "paused"}" ${t.running ? `data-end="${at + t.left * 1000}"` : ""} data-total="${esc(t.total || 0)}">
+        <div class="clock">${clock(t.left)}</div>
+        <div class="grow"><div><b>${esc(t.name || "Timer")}</b>${t.running ? "" : ' <span class="chip a">paused</span>'}</div>
+          <div class="t small">${t.total ? `set for ${esc(clock(t.total))}` : ""}${where ? `${t.total ? " · " : ""}${esc(where)}` : ""}</div>
+          ${t.total ? `<div class="track"><div class="fill" style="width:${pct}%"></div></div>` : ""}</div>
+        <button class="btn ghost sm" data-act="timerdo" data-do="${t.running ? "pause" : "resume"}" data-id="${esc(t.id)}">${t.running ? "Pause" : "Resume"}</button>
+        <button class="x" title="Cancel" data-act="timerdo" data-do="cancel" data-id="${esc(t.id)}">×</button></div>`;
+    }).join("");
+    return `<div class="card"><h2>Timers</h2><div class="sub">Voice timers on every satellite. Home Assistant keeps them in memory only, so a restart ends them.</div>
+      <div class="list">${rows || `<div class="empty">No timers running</div>`}</div></div>`;
+  }
+
   _viewMemory() {
     const settings = this._sectionCard("memory", { title: "Memory" });
     const m = this._memory;
@@ -931,7 +981,7 @@ class AIPluginPanel extends HTMLElement {
             <button class="x" title="Delete" data-act="diarydel" data-id="${esc(n.id)}">×</button></div>`)
       .join("");
     const jobs = (m.scheduled || [])
-      .map((j) => `<div class="item"><span class="chip ${j.kind === "alarm" ? "m" : j.kind === "command" ? "v" : ""}">${esc(j.kind)}</span><div class="grow"><div class="t">${esc(when(j.due))}${j.repeat ? ` · repeats ${esc(j.repeat)}` : ""}${j.device ? ` · ${esc(j.device)}` : ""}${j.person ? ` · ${esc(j.person)}` : ""}</div>${esc(j.text || "")}</div><button class="x" title="Cancel" data-act="jobdel" data-id="${esc(j.id)}">×</button></div>`)
+      .map((j) => `<div class="item"><span class="chip ${j.kind === "alarm" ? "m" : j.kind === "command" ? "v" : ""}">${esc(j.kind)}</span><div class="grow"><div class="t">${esc(j.place || when(j.due))}${j.repeat ? ` · repeats ${esc(j.repeat)}` : ""}${j.device ? ` · ${esc(j.device)}` : ""}${j.person ? ` · ${esc(j.person)}` : ""}</div>${esc(j.text || "")}</div><button class="x" title="Cancel" data-act="jobdel" data-id="${esc(j.id)}">×</button></div>`)
       .join("");
     return `<div class="cols">${settings}
       <div class="card"><h2>Saved facts</h2><div class="sub">${m.admin === false ? "What the assistant was asked to remember about you." : "What the assistant was asked to remember, per person."}${m.memory_on ? "" : " Memory is off: these are kept and come back when it is on."}</div>
@@ -1186,6 +1236,12 @@ class AIPluginPanel extends HTMLElement {
       if (!confirm("Delete this entry from the live feed?")) return;
       const r = await this._ws("ai_plugin/activity/delete", { turn: t.dataset.id });
       this._toast(r.deleted ? "Deleted" : "Already gone", !r.deleted);
+      await this._loadStatus();
+      this._renderMain();
+    } else if (act === "timerdo") {
+      if (t.dataset.do === "cancel" && !confirm("Cancel this timer?")) return;
+      const r = await this._ws("ai_plugin/timer", { timer: t.dataset.id, action: t.dataset.do });
+      if (!r.done) this._toast("That timer has already ended", true);
       await this._loadStatus();
       this._renderMain();
     } else if (act === "jobdel") {

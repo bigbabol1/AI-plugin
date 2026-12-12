@@ -639,12 +639,18 @@ MOVE_MUSIC_SCHEMA: dict[str, Any] = {
         "name": "move_music",
         "description": (
             "Move what is already playing to another room: 'move the music to the "
-            "bedroom', 'take this to the kitchen'. To start something new use play_music."
+            "bedroom', 'take this to the kitchen'. To start something new use play_music. "
+            "It finds what is playing in any room itself: always call it, never answer "
+            "that nothing is playing without calling it."
         ),
         "parameters": {
             "type": "object",
-            "properties": {"area": {"type": "string", "description": "The room to move it to."}},
-            "required": ["area"],
+            "properties": {
+                "area": {
+                    "type": "string",
+                    "description": "The room to move it to. OMIT for here.",
+                }
+            },
         },
     },
 }

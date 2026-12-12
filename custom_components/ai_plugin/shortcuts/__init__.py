@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from .actions import async_try_action_shortcut
 from .classify import looks_like_command
-from .media import async_try_media_shortcut
+from .media import async_try_media_shortcut, match_move_music
 from .phone import async_ring_phone, match_find_phone
 from .sensors import try_shortcut
 from .sweep import async_try_domain_sweep_shortcut
@@ -35,6 +35,7 @@ __all__ = [
     "async_ring_phone",
     "async_try_domain_sweep_shortcut",
     "async_try_media_shortcut",
+    "match_move_music",
     "looks_like_command",
     "match_find_phone",
     "try_shortcut",

@@ -81,6 +81,13 @@ templates:
   message_cancelled: "Dobrze, nic nie wysłano."
   schedule_not_changed: "Niczego nie zmieniłem. Podaj nową godzinę, a ją ustawię."
   schedule_switched_off: "Nie mogę tu ustawiać budzików ani przypomnień, więc nic nie zostało ustawione."
+  schedule_not_set: "Nie udało mi się tego ustawić, więc nie ma żadnego przypomnienia."
+  list_not_added: "Nie udało mi się dodać tego do listy, więc nic nie zostało dodane."
+  list_added: "Dodałem je do listy {label}."
+  music_moved: "Muzyka gra teraz w {label}."
+  music_nothing_to_move: "Nic nie gra, więc nie ma czego przenieść."
+  music_already_there: "Już gra w {label}."
+  music_no_speaker: "W {label} nie ma głośnika."
 keywords:
   time_now:      ["która jest godzina", "ktora jest godzina", "podaj godzinę"]
   sun_set:       ["zachód słońca", "kiedy zachodzi słońce", "o której zachodzi słońce"]
@@ -90,6 +97,9 @@ keywords:
   narration:     ["sprawdzam", "szukam", "patrzę", "zaraz sprawdzę", "zaraz poszukam"]
 
 patterns:
+  # A diary note about the weather: never kept, whatever the writer does.
+  diary_weather:
+    - '\b(?:pogod\w*|prognoz\w*)'
   # The user saying they are leaving: a short goodbye, never a fact to keep.
   leaving:
     - '^(?:(?:no|dobra|ok)\s+)?(?:już\s+)?(?:wychodzę|wychodze|idę|ide|lecę|lece|muszę\s+iść|musze\s+isc)(?:\s+(?:już|juz|teraz))?$'
@@ -144,6 +154,14 @@ patterns:
   # Words for a reminder or alarm, to tell such a claim from one about a calendar entry.
   schedule_thing:
     - '\b(?:przypomnieni\w*|budzik\w*|alarm\w*)\b'
+  # The assistant saying it set a reminder or will remind (first person only, so a
+  # listing such as "you have a reminder set" never matches).
+  schedule_set_claim:
+    - '\bprzypomnę\b'
+    - '\bustawi(?:łem|łam)\s+(?:\w+\s+)?(?:przypomnienie|budzik|alarm)'
+  # A request to put things on a to-do list.
+  list_add_request:
+    - '\b(?:dodaj|dopisz|wpisz)\b.*\blist\w*\b'
   # A user correcting something they just asked for: a new reminder then replaces its old twin.
   schedule_correction:
     - '\b(?:mój\s+błąd|właściwie|zamiast|chodziło\s+mi|przepraszam|sorry|korekta|błąd|zmień\w*|zmieni\w*|przesuń\w*|przenieś\w*)\b'
@@ -156,9 +174,13 @@ patterns:
   move_here:
     - '\bdo\s+tego\s+pokoju\b'
     - '\b(?:tutaj|tu)(?:\s+proszę)?[\s.!?]*$'
+  # A plain request to move the music, with the room it goes to (group area) or
+  # a word for here; handled before the model (shortcuts.media.match_move_music).
+  move_music_request:
+    - '^(?:przenieś|przenies|przełącz|przelacz)\s+(?:muzykę|muzyke)(?:\s+do\s+(?P<area>[\w\s''-]+?))?(?:\s+(?:tutaj|tu))?\s*[.!?]*$'
   # A reply saying something was done. With nothing done, it is replaced by err_action_failed.
   action_done_claim:
-    - '(?:^|[.!?,]\s+)(?:już\s+)?(?:ogłosił[ae]m|przeniosł[ae]m|dodał[ae]m|usun[ąę]ł[ae]m|włączył[ae]m|wyłączył[ae]m|zatrzymał[ae]m|zmienił[ae]m)\b'
+    - '(?:^|[.!?,]\s+)(?:już\s+)?(?:ogłosił[ae]m|przeniosł[ae]m|dodał[ae]m|usun[ąę]ł[ae]m|włączył[ae]m|wyłączył[ae]m|zatrzymał[ae]m|zmienił[ae]m|utworzył[ae]m|stworzył[ae]m)\b'
   # Music in a second room as well, which the plugin cannot do: "also play in the bathroom".
   second_room:
     - '\b(?:zagraj|puść|włącz)\b.*\b(?:też|także)\s+(?:w|na|tutaj|tu)\b'

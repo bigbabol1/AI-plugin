@@ -229,6 +229,39 @@ async def test_a_conversation_of_two_people_belongs_to_nobody() -> None:
     assert diary.entries()[-1]["owner"] is None
 
 
+@pytest.mark.parametrize(("notes", "language", "expected"), [
+    (["Anna was informed about today's news."], "en", ["The person was informed about today's news."]),
+    (["Anna Weber asked about DPD; Anna paid 12 euros."], "en", ["The person asked about DPD; the person paid 12 euros."]),
+    (["Anna's parcel goes to Austria."], "en", ["The person's parcel goes to Austria."]),
+    (["Ben wollte ein Rezept für Linsensuppe."], "de", ["Die Person wollte ein Rezept für Linsensuppe."]),
+    (["The user looked for gifts for his wife, Anna."], "en", ["The user looked for gifts for his wife, Anna."]),
+    (["Annabel asked about trains."], "en", ["Annabel asked about trains."]),
+])
+def test_an_unrecognised_speaker_is_not_given_a_name(notes, language, expected) -> None:
+    assert writer.unname(notes, ["Anna Weber", "Anna", "Ben"], language) == expected
+
+
+def test_the_writer_is_told_not_to_guess_who_spoke() -> None:
+    turns = [{"role": "user", "content": "What was on the news today?"}]
+    assert "never give them a name" in writer.build_prompt(turns, None, ["Anna asked about trains."])[0]["content"]
+    assert "never give them a name" not in writer.build_prompt(turns, "Anna", [])[0]["content"]
+
+
+async def test_a_note_of_nobody_does_not_name_a_guess() -> None:
+    diary = await _diary()
+    orch = _diary_orch(diary)
+    orch._provider = MagicMock()
+    orch._provider.async_complete = AsyncMock(return_value='{"notes": ["Anna was informed about today\'s news."]}')
+    orch._hass = MagicMock()
+    orch._hass.states.async_all = MagicMock(return_value=[MagicMock(attributes={"friendly_name": "Anna Weber"})])
+    orch._diary_note("c4", "user", "What was on the news today?", "person.anna", "en")
+    orch._diary_note("c4", "user", "And the weather?", None, "en")
+    orch._diary_convs["c4"]["last"] -= core.DIARY_QUIET_S + 1
+    await orch._async_diary_tick()
+    newest = diary.entries()[-1]
+    assert (newest["owner"], newest["text"]) == (None, "The person was informed about today's news.")
+
+
 async def test_no_notes_are_written_while_a_turn_runs() -> None:
     diary = await _diary()
     orch = _diary_orch(diary)
@@ -308,3 +341,87 @@ def test_a_question_that_does_not_refer_back_is_matched_as_it_is() -> None:
         assert _recall_query(text) == text
     # Nothing left after the filler: the question itself is used.
     assert _recall_query("What did we talk about?") == "What did we talk about?"
+
+
+# ── weather, news and notes that hold only until a date (2026-12-11) ────────
+
+def test_the_writer_knows_today_and_leaves_out_what_does_not_last() -> None:
+    from datetime import date
+
+    prompt = writer.build_prompt(
+        [{"role": "user", "content": "Hi"}], "Anna", [], "en", today=date(2026, 12, 11),
+    )
+    system = prompt[0]["content"]
+    assert "Today is Friday, 2026-12-11." in system
+    assert "the weather" in system and "news and current events" in system
+    assert '"until": "YYYY-MM-DD"' in system
+
+
+@pytest.mark.parametrize(("reply", "expected"), [
+    ('{"notes": [{"text": "A recipe."}, {"text": "Market visit.", "until": "2026-12-31"}]}',
+     [("A recipe.", None), ("Market visit.", "2026-12-31")]),
+    ('{"notes": ["Plain string note."]}', [("Plain string note.", None)]),
+    ('{"notes": [{"text": "Bad date.", "until": "next Tuesday"}]}', [("Bad date.", None)]),
+    ('{"notes": [{"until": "2026-12-31"}, {"text": " "}]}', []),
+])
+def test_dated_notes_are_read_leniently(reply, expected) -> None:
+    assert writer.parse_dated_notes(reply) == expected
+    assert writer.parse_notes(reply) == [t for t, _u in expected]
+
+
+@pytest.mark.parametrize(("note", "weather"), [
+    ("Anna inquired about the current weather conditions.", True),
+    ("Saturday will be cloudy with a high of 1°C and a low of -1°C.", True),
+    ("Anna fragte nach dem Wetter am Wochenende.", True),
+    ("Der Wetterbericht sagt für morgen Regen.", True),
+    ("La météo de demain est pluvieuse.", True),
+    ("Anna asked how a rainbow forms: sunlight refracts in raindrops.", False),
+    ("Bake the crescents at 180 degrees Celsius for 12 minutes.", False),
+    ("Anna bought a weatherproof jacket.", False),
+    ("Die Jacke ist wetterfest.", False),
+])
+def test_a_note_about_the_weather_is_recognised(note, weather) -> None:
+    assert writer.about_weather(note) is weather
+
+
+async def test_the_weather_is_never_written_and_a_date_is_kept() -> None:
+    diary = await _diary()
+    orch = _diary_orch(diary)
+    orch._provider = MagicMock()
+    orch._provider.async_complete = AsyncMock(return_value=(
+        '{"notes": [{"text": "Anna asked about the weather: rain and 6 degrees."},'
+        ' {"text": "Anna wants to see the Gendarmenmarkt Christmas market.", "until": "2099-12-31"}]}'
+    ))
+    orch._diary_note("c4", "user", "Weather tomorrow, and which Christmas market?", "person.anna", "en")
+    orch._diary_note("c4", "assistant", "Rain, 6 degrees. Gendarmenmarkt runs until the 31st.")
+    orch._diary_convs["c4"]["last"] -= core.DIARY_QUIET_S + 1
+    before = {e["id"] for e in diary.entries()}
+    await orch._async_diary_tick()
+    new = [e for e in diary.entries() if e["id"] not in before]
+    assert [(e["text"], e.get("until")) for e in new] == [
+        ("Anna wants to see the Gendarmenmarkt Christmas market.", "2099-12-31"),
+    ]
+
+
+async def test_a_note_past_its_date_is_no_longer_shown_and_is_pruned() -> None:
+    diary = await _diary()
+    await diary.async_add(
+        ["Visit the market.", "Keep the jar."], owner=None, owner_name=None,
+        language="en", when=NOW - timedelta(days=3),
+        until=[(NOW - timedelta(days=1)).date().isoformat(), None],
+    )
+    texts = {e["text"] for e in diary.visible(None, True)}
+    assert "Visit the market." not in texts and "Keep the jar." in texts
+    assert "Visit the market." in [e["text"] for e in diary.entries()]
+    assert await diary.async_prune(365, now=NOW) == 1
+    assert "Visit the market." not in [e["text"] for e in diary.entries()]
+    assert "Keep the jar." in [e["text"] for e in diary.entries()]
+
+
+async def test_a_note_dated_before_its_conversation_is_not_kept() -> None:
+    diary = await _diary()
+    added = await diary.async_add(
+        ["Already over."], owner=None, owner_name=None, language="en", when=NOW,
+        until=[(NOW - timedelta(days=2)).date().isoformat()],
+    )
+    assert added == [] and "Already over." not in [e["text"] for e in diary.entries()]

@@ -46,6 +46,29 @@ SAID_TO_IT = [
     "Schalte das Licht im Wohnzimmer aus und mach die Musik ein bisschen leiser.",
     "Wie wird das Wetter morgen in Leipzig und brauche ich einen Schirm.",
     "Allume la lumière du salon et mets un peu de musique douce.",
+    "Message Sam. I'll be there in 40 minutes.",
+    "Text Sam that I'm running late and will be there in twenty minutes.",
+    "Ask Sam what time she is arriving at the girls' place tonight.",
+    "Schreib Sam, dass ich in vierzig Minuten da bin und Brot mitbringe.",
+    "Let Sam know I'll be there in forty minutes and that I'm bringing bread.",
+    "Inform Sam that the parcel arrived and is at the neighbours downstairs.",
+    "Notify Sam that I'm leaving the office now and will be home soon.",
+    "Ping Sam that I'll be there in forty minutes because of the traffic.",
+    "Gib Sam Bescheid, dass ich in vierzig Minuten da bin und Brot mitbringe.",
+    "Lass Sam wissen, dass ich in vierzig Minuten da bin und Brot mitbringe.",
+    "Nachricht an Sam: ich bin in vierzig Minuten da und bringe Brot mit.",
+    # Speech-to-text heard "Add" as "Adds", and the list was named (2026-12-09).
+    "Adds the required ingredients for the Christmas Butter Cookie recipe to the cookie baking list.",
+    "Create a new list for the party with balloons cake and candles and plates.",
+    "Erstelle eine neue Liste für die Party mit Luftballons, Kuchen, Kerzen und Tellern.",
+    "Leg eine Packliste an mit Zahnbürste, Ladekabel, Pass und einer warmen Jacke.",
+    # Dropped twice as talk, 2026-12-11 (speech-to-text wrote "Calculates").
+    "Calculates the K factor for me for sheet metal banding for the material "
+    "3.3535 with a thickness of 1.5mm and.",
+    "Explain the difference between the two screw standards and which one is stronger.",
+    "Convert three and a half cups of flour to grams for the bread recipe tonight.",
+    "Berechne den K-Faktor für das Blech aus Aluminium mit einer Dicke von 1,5 Millimeter.",
+    "Erklär mir den Unterschied zwischen den beiden Normen für die Muttern bitte.",
 ]
 
 
@@ -83,3 +106,37 @@ async def test_a_typed_turn_is_never_dropped() -> None:
     with patch.object(conv, "room_players", return_value=[]):
         await ent.async_process(typed)
     ent._orchestrator.async_process.assert_awaited()
+
+
+async def test_a_turn_from_a_phone_is_never_taken_for_talk_in_the_room() -> None:
+    """A phone has no wake word, so nothing it hears is a false wake."""
+    ent = _full_entity()
+    ent._orchestrator._voice_id.too_few_words_for_the_audio.return_value = False
+    ent._orchestrator.is_voice_device.return_value = False
+    with patch.object(conv, "room_players", return_value=[]):
+        await ent.async_process(_voice_input(OVERHEARD[1]))
+    ent._orchestrator.async_process.assert_awaited()
+
+
+async def test_talk_said_again_on_the_same_satellite_is_kept() -> None:
+    """Talk in the room does not repeat itself: a dropped turn said again,
+    in other words around the same ones, was meant."""
+    ent = _full_entity()
+    ent._orchestrator._voice_id.too_few_words_for_the_audio.return_value = False
+    first = "I'd say the cutting tool for the gasket of the sheet goes in the third drawer."
+    again = "The cutting tool for the gasket of that sheet goes in the third drawer I'd say."
+    assert sounds_overheard(first) and sounds_overheard(again)
+    with patch.object(conv, "room_players", return_value=[]):
+        await ent.async_process(_voice_input(first))
+        ent._orchestrator.async_process.assert_not_awaited()
+        await ent.async_process(_voice_input(again))
+    ent._orchestrator.async_process.assert_awaited()
+
+
+async def test_different_talk_after_a_drop_is_still_dropped() -> None:
+    ent = _full_entity()
+    ent._orchestrator._voice_id.too_few_words_for_the_audio.return_value = False
+    with patch.object(conv, "room_players", return_value=[]):
+        await ent.async_process(_voice_input(OVERHEARD[1]))
+        await ent.async_process(_voice_input(OVERHEARD[0]))
+    ent._orchestrator.async_process.assert_not_awaited()

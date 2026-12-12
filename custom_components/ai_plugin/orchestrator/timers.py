@@ -24,13 +24,24 @@ class TimerAnnounceMixin:
         """Public alias of _is_voice_device for callers in other modules."""
         return self._is_voice_device(device_id)
 
-    def _timer_announce_agent_id(self) -> str | None:
+    def _timer_announce_agent_id(self, device_id: str | None = None) -> str | None:
         """Return this integration's conversation entity_id when timer
-        announcements are enabled, else None (default off = ring on device)."""
-        if not self._entry.options.get(CONF_TIMER_ANNOUNCE, DEFAULT_TIMER_ANNOUNCE):
-            return None
+        announcements are enabled, else None (default off = ring on device).
+
+        A timer set on a phone (Companion app) is always announced by the
+        plugin: a phone cannot ring a voice timer, and Home Assistant refuses
+        one from it unless the plugin takes the call at expiry."""
         if self._hass is None:
             return None
+        if not self._entry.options.get(CONF_TIMER_ANNOUNCE, DEFAULT_TIMER_ANNOUNCE):
+            from ..shortcuts.phone import phone_notify_service  # noqa: PLC0415
+
+            try:
+                if phone_notify_service(self._hass, device_id) is None:
+                    return None
+            except Exception:  # noqa: BLE001
+                _LOGGER.debug("AI Plugin: phone lookup failed", exc_info=True)
+                return None
         try:
             return er.async_get(self._hass).async_get_entity_id(
                 "conversation", DOMAIN, self._entry.entry_id
@@ -38,6 +49,61 @@ class TimerAnnounceMixin:
         except Exception:  # noqa: BLE001
             _LOGGER.debug("AI Plugin: agent entity lookup failed", exc_info=True)
             return None
+
+    async def _phone_timer_done(
+        self, device_id: str | None, timer_name: str, lang: str
+    ) -> str | None:
+        """A timer set in the Companion app has no speaker of its own: it rings
+        on that phone as a notification, and is announced on the speaker
+        chosen for this (``timer_phone_speaker``) if there is one. Returns the
+        text, or None when the device is not a phone. Never raises.
+
+        Typed on a phone, a timer ran out in silence (2026-12-06).
+        """
+        from .. import satellite_speech  # noqa: PLC0415
+        from ..const import CONF_TIMER_PHONE_SPEAKER  # noqa: PLC0415
+        from ..i18n import L  # noqa: PLC0415
+        from ..shortcuts.phone import phone_notify_service  # noqa: PLC0415
+
+        try:
+            service = phone_notify_service(self._hass, device_id)
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("AI Plugin: phone lookup for %s failed", device_id)
+            return None
+        if service is None:
+            return None
+        key, fmt = ("timer_done_named", {"label": timer_name}) if timer_name else ("timer_done", {})
+        speaker = self._entry.options.get(CONF_TIMER_PHONE_SPEAKER)
+        if speaker:
+            spoken = await satellite_speech.async_announce_on(
+                self._hass, str(speaker), key, lang, **fmt
+            )
+            if spoken is None:
+                _LOGGER.warning(
+                    "AI Plugin: a phone's timer could not be announced on %s", speaker
+                )
+            else:
+                _LOGGER.info("AI Plugin: phone timer announced %r on %s", spoken, speaker)
+        try:
+            text = L.template(key, lang, **fmt)
+            await self._hass.services.async_call(
+                "notify", service,
+                {
+                    "message": text,
+                    "data": {
+                        "tag": "ai_plugin_timer",
+                        # Delivered at once on Android, and through Focus on iOS.
+                        "ttl": 0,
+                        "priority": "high",
+                        "push": {"interruption-level": "time-sensitive"},
+                    },
+                },
+                blocking=False,
+            )
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("AI Plugin: timer notification to %s failed", device_id)
+            return None
+        return text
 
     async def _handle_timer_done(
         self, message: str, device_id: str | None, lang: str
@@ -77,6 +143,8 @@ class TimerAnnounceMixin:
                 text = await satellite_speech.async_announce(
                     self._hass, device_id, "timer_done", lang
                 )
+        if text is None and self._hass is not None:
+            text = await self._phone_timer_done(device_id, timer_name, lang)
         if text is None:
             _LOGGER.warning(
                 "AI Plugin: timer expired but could not be announced on device "

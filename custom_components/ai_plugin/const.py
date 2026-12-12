@@ -38,6 +38,9 @@ CONF_FEEDBACK_LOOP_DEVICES = "feedback_loop_devices"
 # learns about the timer, so on-device ring LEDs/sounds don't fire.
 CONF_TIMER_ANNOUNCE = "timer_announce"
 DEFAULT_TIMER_ANNOUNCE = False
+# A satellite or media player that also announces a timer set on a phone
+# (Companion app), which has no speaker of its own; empty = the phone only.
+CONF_TIMER_PHONE_SPEAKER = "timer_phone_speaker"
 
 # "Where is my phone": ring a person's phone through the Companion app.
 # Off by default; when on, only phones linked to a person entity can ring.
@@ -145,6 +148,7 @@ CONF_TOOL_MESSAGES = "tool_messages"
 CONF_TOOL_BROADCAST = "tool_broadcast"
 CONF_TOOL_MOVE_MUSIC = "tool_move_music"
 CONF_TOOL_FIND_PHONE = "tool_find_phone"
+CONF_TOOL_LISTS = "tool_lists"
 FEATURE_TOOLS: dict[str, frozenset[str]] = {
     CONF_TOOL_TIMERS: frozenset({
         "start_timer", "cancel_timer", "pause_timer", "unpause_timer",
@@ -163,6 +167,7 @@ FEATURE_TOOLS: dict[str, frozenset[str]] = {
     CONF_TOOL_BROADCAST: frozenset({"HassBroadcast"}),
     CONF_TOOL_MOVE_MUSIC: frozenset({"move_music"}),
     CONF_TOOL_FIND_PHONE: frozenset({"ring_phone"}),
+    CONF_TOOL_LISTS: frozenset({"create_list"}),
 }
 
 
@@ -218,6 +223,25 @@ DEFAULT_PROMPT_WARMUP = "auto"
 # turns, which outweighs the few hundred tokens pruning saves.
 CONF_PRUNE_TOOL_SCHEMAS = "prune_tool_schemas"
 DEFAULT_PRUNE_TOOL_SCHEMAS = False
+
+# The wait line ("One second.") on voice turns: said when the model or a
+# look-up is still busy after this many seconds; 0 turns it off. The text
+# replaces the translated line when set.
+CONF_WAIT_LINE_DELAY = "wait_line_delay"
+DEFAULT_WAIT_LINE_DELAY = 2.0
+WAIT_LINE_DELAY_MAX_S = 10.0
+CONF_WAIT_LINE_TEXT = "wait_line_text"
+DEFAULT_WAIT_LINE_TEXT = ""
+
+# Re-send the unchanged voice prompt while nobody talks, for servers that
+# drop what they read after a while. Off by default; the interval is
+# clamped to the range below, and on Ollama shortened to fit keep_alive.
+CONF_VOICE_PROMPT_REFRESH_ENABLED = "voice_prompt_refresh_enabled"
+DEFAULT_VOICE_PROMPT_REFRESH_ENABLED = False
+CONF_VOICE_PROMPT_REFRESH_SECONDS = "voice_prompt_refresh_seconds"
+DEFAULT_VOICE_PROMPT_REFRESH_SECONDS = 600
+VOICE_PROMPT_REFRESH_MIN_S = 60
+VOICE_PROMPT_REFRESH_MAX_S = 900
 
 # MCP server list (list of dicts: {transport, url|command, args, env})
 CONF_MCP_SERVERS = "mcp_servers"

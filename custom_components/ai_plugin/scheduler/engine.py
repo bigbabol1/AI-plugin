@@ -7,6 +7,10 @@ they survive a restart, and each one does its own thing when it is due:
 - an alarm speaks on a satellite again and again, until someone stops or snoozes it
 - a reminder speaks once on a satellite and goes to the person's phone
 - a command runs through the normal conversation path, as if said right then
+
+A reminder can also wait for a place instead of a time ("when I get home"):
+it comes when the person's location changes to arriving at or leaving that
+zone, once, and lapses unused after PLACE_REMINDER_DAYS.
 """
 
 from __future__ import annotations
@@ -19,7 +23,10 @@ import logging
 import uuid
 from zoneinfo import ZoneInfo
 
-from homeassistant.helpers.event import async_track_point_in_utc_time
+from homeassistant.helpers.event import (
+    async_track_point_in_utc_time,
+    async_track_state_change_event,
+)
 from homeassistant.helpers.storage import Store
 
 from .. import satellite_speech
@@ -33,6 +40,16 @@ STORAGE_VERSION = 1
 KIND_ALARM = "alarm"
 KIND_REMINDER = "reminder"
 KIND_COMMAND = "command"
+
+ON_ARRIVE = "arrive"
+ON_LEAVE = "leave"
+HOME_ZONE = "zone.home"
+# A reminder waiting for a place lapses unused after this long: "when I get
+# home" said weeks ago is not what anyone expects to hear.
+PLACE_REMINDER_DAYS = 30
+# Person states that are not a place: a change from or to one of them (a
+# restart, a phone that lost its location) is not arriving or leaving.
+_NO_PLACE = (None, "", "unknown", "unavailable")
 
 # Every 10 s for three minutes, so that it reads as one alarm still ringing. At
 # 45 s apart it was taken for several separate alarms (2026-11-01).
@@ -66,10 +83,18 @@ class Job:
     language: str = "en"
     repeat: str | None = None
     clock: str | None = None
+    # A place instead of a time: the zone, and "arrive" or "leave". ``due``
+    # is then only when it lapses.
+    place: str | None = None
+    on: str | None = None
 
     @property
     def lang(self) -> str:
         return (self.language or "en").split("-")[0].lower()
+
+    @property
+    def waits_for_place(self) -> bool:
+        return bool(self.place and self.on and self.person_id)
 
     def to_dict(self) -> dict:
         return {**asdict(self), "due": self.due.astimezone(UTC).isoformat()}
@@ -94,6 +119,9 @@ class Scheduler:
         self._store = Store(hass, STORAGE_VERSION, f"ai_plugin_scheduler.{entry_id}")
         self._jobs: list[Job] = []
         self._unsub: Callable[[], None] | None = None
+        # The person entities watched for place reminders, and the undo.
+        self._place_unsub: Callable[[], None] | None = None
+        self._watched: frozenset[str] = frozenset()
         self._rings: dict[str, _Ring] = {}
         self._tasks: set[asyncio.Task] = set()
         self._runner: Callable[[Job], Awaitable[str]] | None = None
@@ -117,6 +145,11 @@ class Scheduler:
                 job = Job.from_dict(raw)
             except (KeyError, TypeError, ValueError):
                 _LOGGER.warning("AI Plugin scheduler: dropped an unreadable job: %s", raw)
+                continue
+            if job.due <= now and job.waits_for_place:
+                _LOGGER.info(
+                    "AI Plugin scheduler: reminder for a place lapsed unused: %r", job.text
+                )
                 continue
             if job.due <= now:
                 if now - job.due <= _GRACE.get(job.kind, timedelta(0)):
@@ -144,6 +177,10 @@ class Scheduler:
         if self._unsub is not None:
             self._unsub()
             self._unsub = None
+        if self._place_unsub is not None:
+            self._place_unsub()
+            self._place_unsub = None
+        self._watched = frozenset()
         for ring in list(self._rings.values()):
             if ring.task is not None:
                 ring.task.cancel()
@@ -197,6 +234,7 @@ class Scheduler:
             self._unsub = async_track_point_in_utc_time(
                 self._hass, self._async_on_timer, min(j.due for j in self._jobs)
             )
+        self._watch_places()
         for listener in list(self._listeners):
             try:
                 listener()
@@ -208,12 +246,75 @@ class Scheduler:
         now = self.now()
         due = [j for j in self._jobs if j.due <= now]
         for job in due:
+            if job.waits_for_place:
+                # Its due is only when it lapses: it never fires by time.
+                self._jobs.remove(job)
+                _LOGGER.info(
+                    "AI Plugin scheduler: reminder for a place lapsed unused: %r", job.text
+                )
+                continue
             fired = Job(**asdict(job))
             if job.repeat:
                 job.due = next_occurrence(job.due, job.repeat, now, job.clock)
             else:
                 self._jobs.remove(job)
             self._start(self._async_fire(fired))
+        await self._async_save()
+        self._arm()
+
+    # ── places ──────────────────────────────────────────────────────────
+
+    def _watch_places(self) -> None:
+        """Follow the people whose place reminders are waiting, and only them."""
+        people = frozenset(j.person_id for j in self._jobs if j.waits_for_place)
+        if people == self._watched and (self._place_unsub is not None or not people):
+            return
+        if self._place_unsub is not None:
+            self._place_unsub()
+            self._place_unsub = None
+        self._watched = people
+        if people:
+            self._place_unsub = async_track_state_change_event(
+                self._hass, sorted(people), self._async_on_person_moved
+            )
+
+    def zone_state(self, place: str) -> str:
+        """What a person's state reads while they are in ``place``."""
+        if place == HOME_ZONE:
+            return "home"
+        state = self._hass.states.get(place)
+        name = state.attributes.get("friendly_name") if state is not None else None
+        return str(name or place.split(".", 1)[-1])
+
+    def _moved(self, job: Job, old: str | None, new: str | None) -> bool:
+        """True when going from ``old`` to ``new`` is what ``job`` waits for."""
+        if old in _NO_PLACE or new in _NO_PLACE or old == new:
+            return False
+        zone = self.zone_state(job.place).casefold()
+        if job.on == ON_ARRIVE:
+            return new.casefold() == zone and old.casefold() != zone
+        if job.on == ON_LEAVE:
+            return old.casefold() == zone and new.casefold() != zone
+        return False
+
+    async def _async_on_person_moved(self, event) -> None:
+        data = getattr(event, "data", None) or {}
+        person = data.get("entity_id")
+        old = getattr(data.get("old_state"), "state", None)
+        new = getattr(data.get("new_state"), "state", None)
+        due = [
+            j for j in self._jobs
+            if j.waits_for_place and j.person_id == person and self._moved(j, old, new)
+        ]
+        if not due:
+            return
+        for job in due:
+            self._jobs.remove(job)
+            _LOGGER.info(
+                "AI Plugin scheduler: %s %s %s, reminding: %r",
+                person, "arrived at" if job.on == ON_ARRIVE else "left", job.place, job.text,
+            )
+            self._start(self._async_fire(Job(**asdict(job))))
         await self._async_save()
         self._arm()
 

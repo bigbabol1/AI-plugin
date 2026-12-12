@@ -530,10 +530,13 @@ class _MCPServerConnection:
 
 
 def _is_ha_mcp_path(url: str) -> bool:
-    """A URL of Home Assistant's MCP server: /api/mcp, or /mcp_server/sse
-    from before Home Assistant 2025.2."""
+    """A URL of Home Assistant's MCP server that the built-in tools cover:
+    /api/mcp, its Assist-only form /api/mcp/assist, or /mcp_server/sse from
+    before Home Assistant 2025.2. Another API's endpoint (/api/mcp/<api id>)
+    serves tools the built-in ones do not have, so it stays a server of its
+    own."""
     path = urlparse(url).path.rstrip("/")
-    return path.endswith("/api/mcp") or path.endswith("/mcp_server/sse")
+    return path.endswith(("/api/mcp", "/api/mcp/assist", "/mcp_server/sse"))
 
 
 def is_own_ha_mcp(config: dict[str, Any], own_hosts: frozenset[str]) -> bool:
