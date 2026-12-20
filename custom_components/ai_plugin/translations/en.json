@@ -357,7 +357,7 @@
         "menu_options": {
           "voice_id_settings": "Settings",
           "voice_id_enroll": "Enroll a voice",
-          "voice_id_delete": "Delete a voice"
+          "voice_id_delete": "Delete voice samples"
         }
       },
       "voice_id_settings": {
@@ -383,10 +383,10 @@
         }
       },
       "voice_id_delete": {
-        "title": "Delete a voice",
-        "description": "Removes every stored voice fingerprint of this person. Their memory is kept.",
+        "title": "Delete voice samples",
+        "description": "Delete a person's whole voice, or only the samples one satellite recorded, for example after moving a satellite or putting it in a new case. Saved facts and memory are kept.",
         "data": {
-          "person": "Person"
+          "voices": "Samples to delete"
         }
       },
       "memory": {
@@ -394,6 +394,7 @@
         "description": "Saved facts, the conversation on each satellite, and a diary of earlier conversations.",
         "data": {
           "memory_enabled": "Long-term memory",
+          "facts_share": "Share saved facts between people",
           "conversation_memory_minutes": "Remember a satellite's conversation for (minutes)",
           "diary_enabled": "Remember earlier conversations (diary)",
           "diary_days": "Keep diary notes for (days)",
@@ -401,6 +402,7 @@
         },
         "data_description": {
           "memory_enabled": "Remember, recall and forget tools plus saved facts. Turn off if you bring your own memory; saved facts are kept.",
+          "facts_share": "Off: everyone sees only their own facts. On: the facts of everyone in the home are known in every conversation, under each person's name, so \"what do you know about Anna\" works for anyone, guests included. Each person can still only change their own.",
           "conversation_memory_minutes": "How long a satellite keeps the conversation after the last turn, so follow-ups still make sense. 0 = Home Assistant's default. Default 15.",
           "diary_enabled": "After a conversation the model writes short notes (recipes, amounts, plans) and recalls them later on any device. Say \"forget our conversations\" to delete yours.",
           "diary_days": "Older notes are deleted. Default 30.",
@@ -449,7 +451,7 @@
       "voice_id_no_satellites": "No voice satellite found.",
       "voice_id_enroll_started": "Enrollment started — {satellite} is asking its first question.",
       "voice_id_nothing_enrolled": "No voices are enrolled.",
-      "voice_id_deleted": "Voice deleted.",
+      "voice_id_deleted": "Voice samples deleted.",
       "voice_id_enroll_armed": "The satellite could not be started. Say the wake word to {satellite} within 5 minutes and it will start asking its questions."
     }
   },

@@ -140,7 +140,7 @@ def _slow_model_orch(model_seconds: float, tool_names=(), options=None):
     return orch, events
 
 
-async def _loop_say(orch, events, voice_mode=True, gate=None):
+async def _loop_say(orch, events, voice_mode=True, gate=None, user_message=""):
     """Like _loop, but records custom wording and leaves the delay to the
     options (the default constant stays patched short)."""
     async def _say(hass, device_id, key, text=None):
@@ -154,7 +154,7 @@ async def _loop_say(orch, events, voice_mode=True, gate=None):
     ):
         reply, _ = await orch._tool_loop(
             [{"role": "user", "content": "q"}], [], voice_mode=voice_mode,
-            device_id="sat1", language="en", gate=gate,
+            device_id="sat1", language="en", gate=gate, user_message=user_message,
         )
     events.append("reply")
     return reply
@@ -176,6 +176,29 @@ async def test_fast_model_says_nothing() -> None:
 async def test_slow_model_on_a_text_turn_says_nothing() -> None:
     orch, events = _slow_model_orch(0.1)
     await _loop_say(orch, events, voice_mode=False)
+    assert not any(e.startswith("say") for e in events)
+
+
+async def test_slow_model_on_a_device_command_says_nothing() -> None:
+    """The light changing is the answer; the line came after it (2026-12-12)."""
+    orch, events = _slow_model_orch(0.1, tool_names=["set_brightness"])
+    await _loop_say(orch, events, user_message="Put bed left to 40%.")
+    assert not any(e.startswith("say") for e in events)
+
+
+async def test_slow_model_after_a_device_changed_says_nothing() -> None:
+    """A request not worded as a command still acted: no line after that."""
+    orch, events = _slow_model_orch(0.0, tool_names=["set_brightness"])
+    calls = iter([0.0, 0.1])
+    chat = orch._provider.async_chat
+
+    async def _chat(*a, **kw):
+        await asyncio.sleep(next(calls))
+        return await chat(*a, **kw)
+
+    orch._provider.async_chat = _chat
+    await _loop_say(orch, events, user_message="It is too bright in here.")
+    assert "tool set_brightness" in events
     assert not any(e.startswith("say") for e in events)
 
 

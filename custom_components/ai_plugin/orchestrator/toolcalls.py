@@ -61,15 +61,18 @@ def split_list_items(item: object) -> list[str]:
     return items
 
 
+# Tools that change something: a grounding retry must not run them again.
+_WRITE_TOOL_NAMES = frozenset((
+    *_ACTUATOR_TOOL_NAMES, *_LIST_WRITE_TOOL_NAMES,
+    *_TIMER_WRITE_TOOL_NAMES, *_SCHEDULE_WRITE_TOOL_NAMES,
+))
+
+
 def _readonly_schemas(schemas: list[dict]) -> list[dict]:
     """Schemas minus actuators — for grounding retries that must not act."""
     return [
         s for s in schemas
-        if s.get("function", {}).get("name")
-        not in (
-            *_ACTUATOR_TOOL_NAMES, *_LIST_WRITE_TOOL_NAMES,
-            *_TIMER_WRITE_TOOL_NAMES, *_SCHEDULE_WRITE_TOOL_NAMES,
-        )
+        if s.get("function", {}).get("name") not in _WRITE_TOOL_NAMES
     ]
 
 # Detect when a model emits a tool call as plain text ("content") instead of

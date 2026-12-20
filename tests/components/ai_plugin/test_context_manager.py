@@ -421,3 +421,57 @@ async def test_budget_report_counts_context_blocks_as_history() -> None:
     msgs = await cm.get_messages("c", "sys")
     report = cm.budget_report("sys", msgs, 0)
     assert report["history"] == cm._estimate_messages_tokens(msgs[1:])
+
+
+async def test_turns_added_while_the_summary_is_written_are_kept() -> None:
+    """The summary no longer holds the conversation lock (2026-12-17), so a
+    turn can be added while the model writes it; that turn must stay."""
+    import asyncio
+
+    cm = ContextManager(max_tokens=200, tool_token_budget=0)
+    for _ in range(6):
+        await cm.add_turn("c", "user", "x" * 80)
+        await cm.add_turn("c", "assistant", "y" * 80)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def _slow(*_a, **_k):
+        started.set()
+        await release.wait()
+        return "Summary of old messages."
+
+    provider = MagicMock()
+    provider.async_complete = _slow
+    task = asyncio.create_task(cm.summarize_if_needed("c", "s", provider))
+    await started.wait()
+    await cm.add_turn("c", "user", "A new question")
+    await cm.add_turn("c", "assistant", "A new answer")
+    release.set()
+    await task
+    hist = cm.get_history("c")
+    assert hist[0]["content"].startswith("[EARLIER CONVERSATION]")
+    assert [m["content"] for m in hist[-2:]] == ["A new question", "A new answer"]
+
+
+async def test_a_summary_of_messages_that_changed_meanwhile_is_dropped() -> None:
+    import asyncio
+
+    cm = ContextManager(max_tokens=200, tool_token_budget=0)
+    for _ in range(6):
+        await cm.add_turn("c", "user", "x" * 80)
+        await cm.add_turn("c", "assistant", "y" * 80)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def _slow(*_a, **_k):
+        started.set()
+        await release.wait()
+        return "Summary."
+
+    provider = MagicMock()
+    provider.async_complete = _slow
+    task = asyncio.create_task(cm.summarize_if_needed("c", "s", provider))
+    await started.wait()
+    await cm.clear("c")
+    await cm.add_turn("c", "user", "Fresh start")
+    release.set()
+    await task
+    assert [m["content"] for m in cm.get_history("c")] == ["Fresh start"]

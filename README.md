@@ -186,7 +186,7 @@ Every user gets an **AI Plugin** entry in the sidebar. Administrators see all of
 - **Model link**: whether the model server answers and how fast. *Check now* asks again, *Reload plugin* reloads the integration. On Ollama it also shows the model's size, how much of it is on the GPU, its context and when it unloads.
 - **Live feed**: the last 50 turns with the satellite, the reply time, the tools used and any safeguard that changed the reply. Turns an automation's sentence trigger answered show up as *automation*. The last 20 turns are kept in Home Assistant's storage (`.storage/ai_plugin_activity.<entry>`), so the feed still shows them after a restart; the counters start again. The × on an entry deletes it from the feed and from that stored copy.
 - **Settings**: every option of the options form, on tabs. Saving reloads the integration, as the options form does. API keys, search keys and MCP tokens are never sent to the page; it shows only whether one is stored. Leave the field empty to keep it, type to replace it, or press *Clear* to remove it.
-- **Voices**: enroll or delete a person's voice for [voice recognition](#voice-recognition).
+- **Voices**: enroll a person's voice for [voice recognition](#voice-recognition), or delete it, all of it or only what one satellite recorded.
 - **Memory**: saved facts per person (add, edit, forget), diary notes (edit, delete) and alarms, reminders and scheduled actions (cancel).
 - **MCP servers**: add, edit or remove servers in place.
 
@@ -239,6 +239,8 @@ The assistant can tell who is speaking on a voice turn, so each person has their
 
 **For better recognition**, enroll on each type of satellite you use. A voice enrolled only in the kitchen is recognised less often in the bathroom.
 
+**After moving a satellite or putting it in a new case**, it sounds different and its old samples stop matching. Delete only the samples that satellite recorded, under **Voice recognition → Delete voice samples** or with the × next to it on the panel's Voices page, then enroll again there. The other satellites keep their samples.
+
 > [!IMPORTANT]
 > Voice recognition is a convenience, not a security feature. It never authorises actions, and a similar voice or a recording can be taken for someone else.
 
@@ -281,9 +283,11 @@ Talk in the room that wakes a satellite by mistake (the TV, or people talking to
 
 ### Calendar entries
 
-*"Put the dentist on my calendar for Friday at 10"* adds an event, one hour long unless you say otherwise, or all day if you give no time. A birthday repeats every year on its own, and *"every week"* or *"every month"* works too. A one-off date that has already passed is refused rather than added out of sight. It only uses calendars that are **exposed to Assist** and accept new events, such as a Local Calendar. With several, it asks which. If none qualifies it says so.
+*"Put the dentist on my calendar for Friday at 10"* adds an event, one hour long unless you say otherwise, or all day if you give no time. A birthday repeats every year on its own, and *"every week"* or *"every month"* works too. A one-off date that has already passed is refused rather than added out of sight. It only uses calendars that are **exposed to Assist** and accept new events, such as a Local Calendar. If none qualifies it says so.
 
-*"What's on tomorrow?"*, *"Do I have anything on Friday?"* or *"What's on this week?"* reads every calendar exposed to Assist for whole days, so tomorrow's events are not mixed up with today's, and each event comes with its own day and time. With several calendars, each event says which calendar it is in; *"What's on my work calendar today?"* reads only that one. Events that are already over today are marked as such. With **Calendar entries** switched off under Configure → **Tools**, Home Assistant's own calendar reading is used instead.
+**Each person's own calendar.** Give every person a calendar with their name in it ("Anna's", "Annas Kalender") and expose it to Assist. An event then goes into the calendar of whoever is speaking, known by [voice](#voice-recognition) or by their Home Assistant login. A calendar named in the request wins: *"Put it in Ben's calendar"*. When it is not clear who is speaking, it asks which calendar. *"What's on my calendar?"* leaves out the other people's, and an event in someone else's calendar is never removed without asking first.
+
+*"What's on tomorrow?"*, *"Do I have anything on Friday?"* or *"What's on this week?"* reads the calendars exposed to Assist for whole days, so tomorrow's events are not mixed up with today's, and each event comes with its own day and time. With several calendars, each event says which calendar it is in; *"What's on my work calendar today?"* reads only that one. Events that are already over today are marked as such. With **Calendar entries** switched off under Configure → **Tools**, Home Assistant's own calendar reading is used instead.
 
 ### Find my phone
 

@@ -47,6 +47,7 @@ from ..const import (
     CONF_DIARY_DAYS,
     CONF_DIARY_ENABLED,
     CONF_DIARY_SHARE,
+    CONF_FACTS_SHARE,
     CONF_ENABLE_THINKING,
     CONF_MODEL,
     CONF_MAX_TOOL_ITERATIONS,
@@ -63,6 +64,7 @@ from ..const import (
     DEFAULT_DIARY_DAYS,
     DEFAULT_DIARY_ENABLED,
     DEFAULT_DIARY_SHARE,
+    DEFAULT_FACTS_SHARE,
     DEFAULT_ENABLE_THINKING,
     DEFAULT_MAX_TOOL_ITERATIONS,
     DEFAULT_PRUNE_TOOL_SCHEMAS,
@@ -149,6 +151,7 @@ from ..tools.tell import (
 from ..tools.memory import (
     asks_to_remember,
     claims_saved,
+    name_the_speaker,
     TOOL_NAMES as MEMORY_TOOL_NAMES,
     TOOL_SCHEMAS as MEMORY_TOOL_SCHEMAS,
     WRITE_TOOL_NAMES as MEMORY_WRITE_TOOLS,
@@ -208,12 +211,22 @@ from .warmup import PromptWarmupMixin
 from .toolcalls import (
     _parse_raw_tool_call,
     _prune_ha_local_schemas,
+    _WRITE_TOOL_NAMES,
     _readonly_schemas,
     name_without_room,
     split_list_items,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# A grounding retry keeps the turn's whole tool list, so the request starts
+# with the same tokens and the runtime's prompt cache still holds: a shorter
+# list made the forced web search read 11,700 tokens in again (7.9 s,
+# 2026-12-17). The tools that change something are refused instead.
+RETRY_WRITE_REFUSED = (
+    "[Not run: this step only looks things up. Nothing was changed. Answer the "
+    "user's question from what you looked up.]"
+)
 
 # A look-up tool still running after this long gets the "one second" line on
 # voice turns. The line is heard only ~3 s after it is
@@ -264,12 +277,20 @@ class _WaitLine:
 
 # True while a scheduled command runs. It runs in its own task, so a context
 # variable cannot leak into a turn someone is speaking at the same moment.
+# How long the answer to the enrollment's "who are you?" is waited for.
+_ENROLL_ASK_SECONDS = 120.0
+
 _IN_SCHEDULED_RUN: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "ai_plugin_in_scheduled_run", default=False
 )
 # The reply before this turn's message, set where the turn starts.
 _PREVIOUS_REPLY: contextvars.ContextVar[str] = contextvars.ContextVar(
     "ai_plugin_previous_reply", default=""
+)
+# The request and the reply before this turn's message, when that reply asked
+# something: what an answer such as "Anna's" or "at ten" belongs to.
+_OPEN_QUESTION: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "ai_plugin_open_question", default=""
 )
 
 
@@ -457,6 +478,11 @@ class Orchestrator(
     # enrollment introduction to speak verbatim when the tool started one.
     _turn_speakers: dict | None = None
     _enroll_replies: dict | None = None
+    # Background summaries being written: conversation id -> task.
+    _summary_tasks: dict | None = None
+    # Satellites where the enrollment tool asked who is speaking:
+    # device -> (when, asked again already).
+    _enroll_ask: dict | None = None
     last_turn: dict | None = None
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -531,6 +557,7 @@ class Orchestrator(
             else None
         )
         self._diary_share = bool(opts.get(CONF_DIARY_SHARE, DEFAULT_DIARY_SHARE))
+        self._facts_share = bool(opts.get(CONF_FACTS_SHARE, DEFAULT_FACTS_SHARE))
         self._diary_days = float(opts.get(CONF_DIARY_DAYS, DEFAULT_DIARY_DAYS))
         self._diary_convs: dict[str, dict] = {}
         self._diary_pruned = 0.0
@@ -760,6 +787,14 @@ class Orchestrator(
             enroll_reply = await self._voice_id.async_enrollment_turn(message, device_id)
             if enroll_reply is not None:
                 return enroll_reply
+        if self._voice_id is not None and device_id:
+            name_reply = self._enroll_request(message, device_id, lang)
+            if name_reply is None:
+                name_reply = self._enroll_name_answer(message, device_id, lang)
+            if name_reply is not None:
+                await self._context_mgr.add_turn(conversation_id, "user", message)
+                await self._context_mgr.add_turn(conversation_id, "assistant", name_reply)
+                return name_reply
 
         # "Stop" or "snooze" while an alarm rings: before everything else, or
         # the media shortcut takes "stop" and the alarm rings on.
@@ -801,8 +836,12 @@ class Orchestrator(
             self._conv_locks.pop(stale_id, None)
             self._last_entities.pop(stale_id, None)
 
+        # A summary still being written gives way: one model serves every
+        # turn, and a 17.7 s summary held the next turn for 7 s (2026-12-17).
+        await self._cancel_summaries()
+
         # Serialise concurrent requests for the same conversation to prevent
-        # interleaved history and summarisation races.
+        # interleaved history.
         async with self._get_conv_lock(conversation_id):
             # What was said to the user last, so a "yes" can confirm what it
             # named (removing a calendar event goes only then).
@@ -815,6 +854,17 @@ class Orchestrator(
                 ),
                 "",
             ))
+            _OPEN_QUESTION.set("" if not _PREVIOUS_REPLY.get().rstrip().endswith("?") else " ".join((
+                next(
+                    (
+                        m["content"]
+                        for m in reversed(self._context_mgr.get_history(conversation_id))
+                        if m.get("role") == "user" and isinstance(m.get("content"), str)
+                    ),
+                    "",
+                ),
+                _PREVIOUS_REPLY.get(),
+            )))
             # A recipient's name misheard as another word ("aren't" for a
             # name): corrected before anything reads the message.
             if self._feature_on(CONF_TOOL_MESSAGES) and getattr(self, "_hass", None) is not None:
@@ -1237,10 +1287,12 @@ class Orchestrator(
             # never called list_entities, the model is answering from imagination.
             # Inject a corrective system turn and re-run the tool loop ONCE.
             #
-            # Grounding retries (5b-5d) are informational — they re-run the
-            # loop WITHOUT actuator schemas so a retry can never re-execute
-            # the turn's action (double next-track, double toggle). 5e keeps
-            # the full set: forcing the action is its purpose.
+            # Grounding retries (5b-5d) are informational — a call to an
+            # actuator in them is refused (blocked=_WRITE_TOOL_NAMES), so a
+            # retry can never re-execute the turn's action (double next-track,
+            # double toggle). The schemas stay the full set for the prompt
+            # cache (see RETRY_WRITE_REFUSED). 5e runs the actuators: forcing
+            # the action is its purpose.
             readonly_schemas = _readonly_schemas(tool_schemas)
             if (
                 readonly_schemas
@@ -1272,8 +1324,9 @@ class Orchestrator(
                 })
                 try:
                     reply2, tool_msgs2 = await self._tool_loop(
-                        messages, readonly_schemas, user_id, voice_mode, message,
+                        messages, tool_schemas, user_id, voice_mode, message,
                         device_id=device_id, language=language,
+                        blocked=_WRITE_TOOL_NAMES,
                     )
                     if _any_list_entities_call(tool_msgs2):
                         reply = reply2
@@ -1314,8 +1367,9 @@ class Orchestrator(
                 })
                 try:
                     reply3, tool_msgs3 = await self._tool_loop(
-                        messages, readonly_schemas, user_id, voice_mode, message,
+                        messages, tool_schemas, user_id, voice_mode, message,
                         device_id=device_id, language=language,
+                        blocked=_WRITE_TOOL_NAMES,
                     )
                     if _any_tool_call(tool_msgs3, "search_entities"):
                         reply = reply3
@@ -1352,6 +1406,10 @@ class Orchestrator(
                     _speaks_of_the_user(message)
                     and _answers_from_notes(reply, diary_texts)
                 )
+                # Someone who lives here is not a web topic: "What do you know
+                # about Anna?" was answered from her facts, then the search for
+                # "Anna" replaced it with a soccer league (2026-12-17).
+                and not self._names_household_member(message)
             )
             if _needs_search:
                 fired.append("forced_search")
@@ -1387,8 +1445,9 @@ class Orchestrator(
                 })
                 try:
                     reply4, tool_msgs4 = await self._tool_loop(
-                        messages, readonly_schemas, user_id, voice_mode, message,
+                        messages, tool_schemas, user_id, voice_mode, message,
                         device_id=device_id, language=language,
+                        blocked=_WRITE_TOOL_NAMES,
                     )
                     reply = reply4
                     tool_msgs = tool_msgs + tool_msgs4
@@ -1422,7 +1481,15 @@ class Orchestrator(
                 # "Execute now" would be exactly wrong for "in 30 minutes", so
                 # that retry can only schedule; the actuators are not offered.
                 retry_schemas = tool_schemas
-                if later:
+                retry_blocked: frozenset[str] = frozenset()
+                if later and any(
+                    t.get("function", {}).get("name") == "schedule_action"
+                    for t in tool_schemas
+                ):
+                    # Same list as the turn, for the prompt cache; only
+                    # schedule_action may run.
+                    retry_blocked = _WRITE_TOOL_NAMES - {"schedule_action"}
+                elif later:
                     retry_schemas = [
                         *_readonly_schemas(tool_schemas),
                         *[
@@ -1456,6 +1523,7 @@ class Orchestrator(
                     reply5, tool_msgs5 = await self._tool_loop(
                         messages, retry_schemas, user_id, voice_mode, message,
                         device_id=device_id, language=language,
+                        blocked=retry_blocked,
                     )
                     if _any_actuator_call(tool_msgs5):
                         reply = reply5
@@ -1779,23 +1847,45 @@ class Orchestrator(
     def _schedule_summarization(
         self, conv_id: str, system_prompt: str, tool_tokens: int
     ) -> None:
-        """Run summarize_if_needed as a background task under the conv lock."""
+        """Run summarize_if_needed as a background task.
+
+        Not under the conversation lock: the next turn would wait for the whole
+        summary. It is cancelled when any turn starts (_cancel_summaries) and
+        tried again after that turn; summarize_if_needed keeps turns added
+        meanwhile."""
 
         async def _run() -> None:
             try:
-                async with self._get_conv_lock(conv_id):
-                    await self._context_mgr.summarize_if_needed(
-                        conv_id, system_prompt, self._provider,
-                        tool_tokens=tool_tokens,
-                    )
+                await self._context_mgr.summarize_if_needed(
+                    conv_id, system_prompt, self._provider,
+                    tool_tokens=tool_tokens,
+                )
             except Exception:  # noqa: BLE001
                 _LOGGER.warning(
                     "AI Plugin: background summarization failed", exc_info=True
                 )
 
+        if self._summary_tasks is None:
+            self._summary_tasks = {}
+        running = self._summary_tasks.get(conv_id)
+        if running is not None and not running.done():
+            return
         task = asyncio.get_running_loop().create_task(_run())
+        self._summary_tasks[conv_id] = task
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
+
+    async def _cancel_summaries(self) -> None:
+        """Stop summaries still being written, so the model is free for a turn."""
+        running = [t for t in (self._summary_tasks or {}).values() if not t.done()]
+        self._summary_tasks = {}
+        if not running:
+            return
+        for task in running:
+            task.cancel()
+        _LOGGER.info("AI Plugin: %d summary(ies) stopped for a new turn", len(running))
+        # Let the request close, so the runtime stops generating before ours.
+        await asyncio.wait(running, timeout=2)
 
     def _is_lookup_tool(self, name: str) -> bool:
         """Tools that reach out to the network (web search, page fetch, MCP
@@ -1840,6 +1930,7 @@ class Orchestrator(
         device_id: str | None = None,
         language: str | None = None,
         gate: "_DeltaGate | None" = None,
+        blocked: frozenset[str] = frozenset(),
     ) -> tuple[str, list[dict]]:
         """Run the tool loop; on a voice turn that is slow, the satellite
         first says "one second".
@@ -1856,7 +1947,7 @@ class Orchestrator(
         try:
             return await self._run_tool_loop(
                 messages, tool_schemas, user_id, voice_mode, user_message,
-                device_id, language, gate, wait,
+                device_id, language, gate, wait, blocked,
             )
         finally:
             if wait.timer is not None:
@@ -1941,8 +2032,13 @@ class Orchestrator(
         language: str | None,
         gate: "_DeltaGate | None",
         wait: "_WaitLine",
+        blocked: frozenset[str] = frozenset(),
     ) -> tuple[str, list[dict]]:
         """Run the native function-calling loop: call LLM → execute tools → repeat.
+
+        A call to a tool in ``blocked`` is answered with RETRY_WRITE_REFUSED
+        and not run; it stays out of the returned history, so nothing later
+        takes it for an action that happened.
 
         Returns (reply_text, history_messages) where history_messages is the
         list of tool-call assistant messages and tool-result messages in native
@@ -1963,6 +2059,7 @@ class Orchestrator(
         }
 
         action_command = _is_action_command(user_message)
+        acted = False
         for iteration in range(self._max_tool_iterations):
             # Only the first reply to an action command is capped: later
             # ones answer from tool results and may need to say more.
@@ -1975,8 +2072,12 @@ class Orchestrator(
             )
             # A slow model gets the wait line too; the first streamed text
             # disarms it, so an answer already being spoken is never
-            # talked over.
-            self._arm_wait(wait, "the model", voice_mode, device_id, gate)
+            # talked over. Not on a device command, nor once a device has
+            # changed: the change itself shows the request was heard, and a
+            # speaker plays the line seconds after it is sent, so it came
+            # after the light had already dimmed (bedroom, 2026-12-12).
+            if not (action_command or acted):
+                self._arm_wait(wait, "the model", voice_mode, device_id, gate)
             try:
                 if gate is not None and gate.active:
                     # Drop any unemitted tail from the previous iteration —
@@ -2015,6 +2116,10 @@ class Orchestrator(
                         "AI Plugin: recovered raw tool-call from content: %s(%s)",
                         rec_name, rec_args,
                     )
+                    if rec_name in blocked:
+                        messages.append({"role": "assistant", "content": reply_text})
+                        messages.append({"role": "system", "content": RETRY_WRITE_REFUSED})
+                        continue
                     call_id = f"call_recovered_{iteration}"
                     assistant_msg = {
                         "role": "assistant",
@@ -2057,9 +2162,14 @@ class Orchestrator(
             for tc in response.tool_calls:
                 msg = tc.to_assistant_message()
                 messages.append(msg)
-                history_messages.append(msg)
+                if tc.name not in blocked:
+                    history_messages.append(msg)
 
             for tc in response.tool_calls:
+                if tc.name in blocked:
+                    _LOGGER.info("AI Plugin: %s refused in a look-up retry", tc.name)
+                    messages.append(tc.to_tool_result_message(RETRY_WRITE_REFUSED))
+                    continue
                 lookup_key = self._lookup_key(tc.name, tc.arguments)
                 if lookup_key is not None and lookup_key in seen_lookups:
                     _LOGGER.debug("AI Plugin: %s repeated with the same arguments — not run", tc.name)
@@ -2094,6 +2204,8 @@ class Orchestrator(
                     "AI Plugin: tool %s took %.2f s", tc.name, time.monotonic() - tool_started
                 )
                 self._disarm_wait(wait)
+                if tc.name in _ACTUATOR_TOOL_NAMES:
+                    acted = True
                 if gate is not None and gate.active:
                     # Actuator turns get TTS-suppressed; get_entity misses
                     # trigger a reply-replacing verifier. Either way the
@@ -2497,17 +2609,25 @@ class Orchestrator(
             return await self._ha_local.move_music(area, device_id)
         if builtin and name == CALENDAR_READ_TOOL and getattr(self, "_scheduler", None) is not None:
             return await async_read_events(
-                self._hass, arguments, self._scheduler.now(), user_message=user_message
+                self._hass, arguments, self._scheduler.now(),
+                user_message=user_message, language=language,
+                speaker=self._speaking_person(device_id, user_id),
+                context=_OPEN_QUESTION.get(),
             )
         if builtin and name == CALENDAR_TOOL and getattr(self, "_scheduler", None) is not None:
             return await async_add_event(
                 self._hass, arguments, self._scheduler.now(),
                 user_message=user_message, language=language,
+                speaker=self._speaking_person(device_id, user_id),
+                context=_OPEN_QUESTION.get(),
             )
         if builtin and name == CALENDAR_REMOVE_TOOL and getattr(self, "_scheduler", None) is not None:
             return await async_remove_event(
                 self._hass, arguments, self._scheduler.now(),
                 user_message=user_message, previous_reply=_PREVIOUS_REPLY.get(),
+                language=language,
+                speaker=self._speaking_person(device_id, user_id),
+                context=_OPEN_QUESTION.get(),
             )
         if name in MEMORY_TOOL_NAMES and self._memory is not None:
             if name in MEMORY_WRITE_TOOLS and self._speaker_unrecognised(device_id):
@@ -2538,9 +2658,28 @@ class Orchestrator(
                     "[Not saved: the user did not ask you to remember this. Do not "
                     "say it was saved or noted. Reply to what they said.]"
                 )
-            return await self._memory.call_tool(
+            if name == "remember":
+                who = self._fact_name(device_id, user_id)
+                if who:
+                    arguments = {
+                        **arguments,
+                        "fact": name_the_speaker(
+                            str(arguments.get("fact") or ""), who, language or "en"
+                        ),
+                    }
+            result = await self._memory.call_tool(
                 name, arguments, user_id=user_id, user_message=user_message
             )
+            if name == "recall":
+                # The model may recall instead of reading the prompt: with only
+                # the speaker's store, "what do you know about Anna?" came back
+                # "No facts stored yet." (2026-12-13).
+                household = await self._build_household_facts_block(
+                    user_id, known=self._fact_name(device_id, user_id) is not None
+                )
+                if household:
+                    result = f"{result}\n\n{household}"
+            return result
         if name == "web_search" and self._web_search is not None:
             query = arguments.get("query", "")
             near_user = bool(arguments.get("near_user", False))
@@ -2719,6 +2858,8 @@ class Orchestrator(
             return
         if any(lock.locked() for lock in self._conv_locks.values()):
             return  # a turn is running: the model is busy with it
+        if any(not t.done() for t in (self._summary_tasks or {}).values()):
+            return  # so is a summary
         now = time.monotonic()
         if now - self._diary_pruned > 86400:
             self._diary_pruned = now
@@ -2787,12 +2928,44 @@ class Orchestrator(
         except Exception:  # noqa: BLE001
             return timezone.utc
 
+    def _fact_name(self, device_id: str | None, user_id: str | None) -> str | None:
+        """First name of who is speaking, for a fact saved about them."""
+        hass = getattr(self, "_hass", None)
+        if hass is None:
+            return None
+        person = self._speaking_person(device_id, user_id)
+        state = hass.states.get(person) if person else None
+        full = state.attributes.get("friendly_name") if state is not None else None
+        if not isinstance(full, str) or not full.strip():
+            return None
+        return full.split()[0]
+
     def _signed_in_name(self, user_id: str | None) -> str | None:
         """The name of the person whose Home Assistant login this turn came in on."""
         hass = getattr(self, "_hass", None)
         person = person_for_user(hass, user_id) if hass is not None else None
         state = hass.states.get(person) if person else None
         return state.attributes.get("friendly_name") if state else None
+
+    def _names_household_member(self, message: str) -> bool:
+        """True when the message names a person of this home, by full or first name."""
+        hass = getattr(self, "_hass", None)
+        if hass is None or not message:
+            return False
+        try:
+            states = hass.states.async_all("person")
+        except Exception:  # noqa: BLE001
+            return False
+        for state in states:
+            full = state.attributes.get("friendly_name")
+            if not isinstance(full, str) or not full.strip():
+                continue
+            for name in {full.strip(), full.split()[0]}:
+                if len(name) >= 2 and re.search(
+                    rf"(?<!\w){re.escape(name)}(?!\w)", message, re.IGNORECASE
+                ):
+                    return True
+        return False
 
     def _speaking_person(self, device_id: str | None, user_id: str | None) -> str | None:
         """The person entity of who is speaking: by voice, else by HA login."""
@@ -2941,6 +3114,9 @@ class Orchestrator(
         if person_id is None and not name:
             person_id = (self._turn_speakers or {}).get(device_id)
         if person_id is None:
+            if self._enroll_ask is None:
+                self._enroll_ask = {}
+            self._enroll_ask[device_id] = (time.monotonic(), False)
             known = ", ".join(sorted(str(p["name"]) for p in vid.persons().values()))
             heard = f"The name {name!r} matches nobody. " if name else ""
             return (
@@ -2954,6 +3130,69 @@ class Orchestrator(
             self._enroll_replies = {}
         self._enroll_replies[device_id] = text
         return f"Voice enrollment started. Say exactly: {text}"
+
+    def _enroll_request(self, message: str, device_id: str, lang: str) -> str | None:
+        """"Learn my voice" (with or without "I'm <name>") starts the enrollment
+        in code. Left to the model, a conversation where it had once failed was
+        copied: "Learn my voice" got "Are you Anna or Ben?" with no tool call,
+        so the answer had nothing to go to (2026-12-17)."""
+        name = None
+        for rx in L.pattern_list("voice_enroll_request", lang):
+            found = rx.match((message or "").strip())
+            if found:
+                name = (found.groupdict().get("name") or "").strip() or None
+                break
+        else:
+            return None
+        if not self._voice_id.voice_enroll_allowed or not self._voice_id.enabled:
+            return None
+        result = self._start_voice_enrollment(
+            {"person": name} if name else {}, device_id, lang
+        )
+        started = (self._enroll_replies or {}).pop(device_id, None)
+        if started is not None:
+            return started
+        if "NOT started" not in result:
+            return None
+        # Not started for want of a name: _start_voice_enrollment noted the
+        # question, so the answer is matched as a name.
+        from ..voice_id.enrollment import prompts_for  # noqa: PLC0415
+
+        names = ", ".join(sorted(str(p["name"]) for p in self._voice_id.persons().values()))
+        return str(prompts_for(lang)["who"]).format(names=names)
+
+    def _enroll_name_answer(self, message: str, device_id: str, lang: str) -> str | None:
+        """The answer to "which of these people are you?" after the enrollment
+        tool asked it, matched to a person in code.
+
+        Left to the model, "I'm armed" (speech-to-text for "Arne") got "I didn't
+        quite catch that", and every later "learn my voice" the same reply,
+        copied (2026-12-17). The name match is fuzzy for such mishearings. A
+        short answer that names nobody is asked again, once; anything longer
+        goes on to the model as usual.
+        """
+        asked = (self._enroll_ask or {}).pop(device_id, None)
+        if asked is None or time.monotonic() - asked[0] > _ENROLL_ASK_SECONDS:
+            return None
+        vid = self._voice_id
+        text = (message or "").strip()
+        for prefix in ("i'm ", "i am ", "it's ", "it is ", "this is ", "ich bin "):
+            if text.casefold().startswith(prefix):
+                text = text[len(prefix):]
+                break
+        person_id = vid.find_person(text) or vid.find_person(message)
+        if person_id is not None:
+            text = vid.start_enrollment(device_id, person_id, lang)
+            _LOGGER.info("AI Plugin voice ID: enrollment name %r matched %s", message, person_id)
+            return text
+        if asked[1] or len(text.split()) > 4:
+            return None
+        from ..voice_id.enrollment import prompts_for  # noqa: PLC0415
+
+        prompts = prompts_for(lang)
+        names = ", ".join(sorted(str(p["name"]) for p in vid.persons().values()))
+        self._enroll_ask[device_id] = (time.monotonic(), True)
+        return f"{prompts['retry']} {str(prompts['who']).format(names=names)}"
 
     async def async_close(self) -> None:
         """Close provider/tool sessions and cancel background work."""

@@ -349,7 +349,6 @@ class ContextManager:
         if split is None:
             return  # Nothing older than the kept turns; hard limit will handle it.
 
-        to_keep = history[split:]
         # Summarizer uses async_complete (no tool support) — filter to text,
         # carrying an earlier summary forward so its content is not lost.
         to_summarize = [
@@ -386,10 +385,13 @@ class ContextManager:
         }
 
         async with self._get_lock(conv_id):
-            # Guard: only replace if history hasn't shrunk under us.
+            # The summary is written while turns may go on (it no longer holds
+            # the conversation lock): it replaces only the messages it read,
+            # and turns added meanwhile stay. If those messages changed (a
+            # rollback, a clear), it is dropped and tried again later.
             current = self._history.get(conv_id, [])
-            if len(current) >= len(to_keep):
-                self._history[conv_id] = [summary_msg, *to_keep]
+            if current[:split] == history[:split]:
+                self._history[conv_id] = [summary_msg, *current[split:]]
 
     def _summary_split(self, history: list[dict], keep_tokens: int) -> int | None:
         """Index where the kept recent turns begin, or None when nothing

@@ -97,6 +97,9 @@ keywords:
   narration:     ["i'm checking", "i am checking", "i'm looking", "i'm finding", "i'm searching"]
 
 patterns:
+  # Asking to learn the speaker's voice, optionally with their name: voice enrollment starts in code.
+  voice_enroll_request:
+    - '^(?:(?:hey|ok|okay|please|yeah|yes|so|now|i)[,\s]+)*(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|please\s+|let''s\s+|let\s+us\s+|i\s+want\s+you\s+to\s+)?(?:learn|recogni[sz]e|remember|train\s+on|record|take\s+samples\s+of|get\s+to\s+know)\s+my\s+voice(?:\s+please)?(?:[,.!]?\s*(?:i''m|i’m|i\s+am|this\s+is|it''s|it’s|my\s+name\s+is)\s+(?P<name>[\w''’-]+(?:\s+[\w''’-]+)?))?\s*[.!?]*$'
   # A diary note about the weather: never kept, whatever the writer does.
   diary_weather:
     - '\b(?:weather|forecasts?)\b|\b(?:high|low)s?\s+of\s+-?\d'
@@ -252,6 +255,9 @@ patterns:
   # A calendar entry that repeats every year unless asked otherwise. A party is one day.
   yearly_event:
     - '\b(?:birthday|bday)\b(?!\s+(?:party|dinner|lunch|brunch|cake|present|gift|celebration|card|shopping))'
+  # The speaker asks about their own: "my calendar", "do I have anything".
+  first_person:
+    - '\b(?:my|mine|i)\b'
   # "When I say ...": a routine by phrase, which cannot be saved yet.
   phrase_routine:
     - '^(?:when(?:ever)?|if)\s+(?:i|we)\s+say\b'

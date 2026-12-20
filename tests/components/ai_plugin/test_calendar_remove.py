@@ -199,7 +199,9 @@ async def test_the_orchestrator_hands_over_the_message_and_the_reply_before() ->
             assert await orch._dispatch_tool(REMOVE_TOOL_NAME, {"summary": "x"}, None, user_message="Yes.") == "Removed"
     finally:
         core._PREVIOUS_REPLY.reset(token)
-    assert remove.await_args.kwargs == {"user_message": "Yes.", "previous_reply": "Shall I cancel the house viewing?"}
+    kwargs = remove.await_args.kwargs
+    assert kwargs["user_message"] == "Yes."
+    assert kwargs["previous_reply"] == "Shall I cancel the house viewing?"
     assert orch._is_lookup_tool(REMOVE_TOOL_NAME) is False
 
 

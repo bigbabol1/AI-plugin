@@ -25,6 +25,8 @@ from ..scheduler.when import (
     weekday_said,
 )
 
+from .calendar_owner import CalendarChoice
+
 _LOGGER = logging.getLogger(__name__)
 
 READ_TOOL_NAME = "read_calendar"
@@ -150,9 +152,13 @@ async def async_read_events(
     arguments: dict[str, Any],
     now: datetime,
     user_message: str = "",
+    language: str | None = None,
+    speaker: str | None = None,
+    context: str = "",
 ) -> str:
     """The events on the days asked for, day by day. Never raises; errors go
-    back to the model."""
+    back to the model. "My calendar" leaves out the other people's, when it is
+    known who is speaking (``speaker``, a person entity)."""
     calendars = _readable_calendars(hass)
     if not calendars:
         return (
@@ -160,13 +166,18 @@ async def async_read_events(
             "exposed to Assist first.]"
         )
     note = ""
-    wanted = str(arguments.get("calendar") or "").strip().lower()
-    if wanted:
-        named = [c for c in calendars if wanted in c[1].lower() or wanted == c[0]]
-        if named:
-            calendars = named
-        else:
-            note = f"There is no calendar called {wanted!r}; these are all calendars. "
+    choice = CalendarChoice(
+        hass, calendars, arguments, speaker=speaker, user_message=user_message,
+        context=context, language=language,
+    )
+    calendars = choice.for_reading()
+    if unknown := choice.unknown_name():
+        note = f"There is no calendar called {unknown!r}; these are all calendars. "
+    elif choice.whose_is_unclear():
+        note = (
+            "It is not known who is speaking, so this is everyone's: say whose "
+            "calendar each event is in. "
+        )
 
     days = _days(arguments.get("days"))
     today = now.date()

@@ -1306,3 +1306,31 @@ def test_a_fan_speed_counts_as_an_action() -> None:
         {"role": "tool", "tool_call_id": "c1", "content": '{"response_type": "action_done"}'},
     ]
     assert _any_actuator_call(msgs) and _any_actuator_success(msgs)
+
+
+async def test_a_new_turn_stops_a_summary_being_written() -> None:
+    """2026-12-17: a 17.7 s summary held the next voice turn for 7 s under the
+    conversation lock. A turn now stops it; the summary runs again later."""
+    import asyncio as _aio
+
+    orch = _baseline_orch()
+    started = _aio.Event()
+    stopped = []
+
+    async def _endless(*_a, **_k):
+        started.set()
+        try:
+            await _aio.sleep(60)
+        except _aio.CancelledError:
+            stopped.append(True)
+            raise
+
+    mock_provider = MagicMock()
+    mock_provider.async_complete = AsyncMock(return_value="Hi there.")
+    orch._provider = mock_provider
+    orch._context_mgr.summarize_if_needed = _endless
+    orch._schedule_summarization("conv-a", "sys", 0)
+    await _aio.wait_for(started.wait(), 2)
+    reply = await _aio.wait_for(orch.async_process("Hello", "conv-a", "en"), 5)
+    assert reply == "Hi there."
+    assert stopped == [True]

@@ -16,6 +16,7 @@ from typing import Any
 
 from ..i18n import L
 from ..scheduler.when import WhenError, on_weekday_said, parse_clock, parse_day, weekday_said
+from .calendar_owner import CalendarChoice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -99,8 +100,13 @@ async def async_add_event(
     now: datetime,
     user_message: str = "",
     language: str | None = None,
+    speaker: str | None = None,
+    context: str = "",
 ) -> str:
-    """Create the event. Never raises; errors go back to the model."""
+    """Create the event. Never raises; errors go back to the model.
+
+    ``speaker`` is the person entity of who is speaking: with several
+    calendars the event goes into theirs (calendar_owner.py)."""
     summary = str(arguments.get("summary") or "").strip()
     if not summary:
         return "[Not added: 'summary' must say what the event is.]"
@@ -110,9 +116,10 @@ async def async_add_event(
             "[Not added: no calendar that accepts new events is available to "
             "you. Tell the user it has to be exposed to Assist first.]"
         )
-    wanted = str(arguments.get("calendar") or "").strip().lower()
-    if wanted:
-        calendars = [c for c in calendars if wanted in c[1].lower() or wanted == c[0]] or calendars
+    calendars = CalendarChoice(
+        hass, calendars, arguments, speaker=speaker, user_message=user_message,
+        context=context, language=language,
+    ).for_new_event()
     if len(calendars) > 1:
         names = ", ".join(name for _, name in calendars)
         return f"[Not added: ask which calendar: {names}.]"
@@ -273,6 +280,20 @@ def _matches(asked: str, summary: str) -> bool:
     return a in s or difflib.SequenceMatcher(None, a, s).ratio() >= 0.8
 
 
+def _only_partly(asked: str, summary: str) -> bool:
+    """True when each has a word the other lacks: "yoga class" and "Cooking class".
+
+    Enough to find the event, not to remove it: "delete the yoga test" took the
+    plumber test, with the yoga test in another person's calendar (2026-12-18).
+    """
+    asked_words, words = _words(asked), _words(summary)
+
+    def _missing(these: set[str], those: set[str]) -> bool:
+        return any(not difflib.get_close_matches(w, those, n=1, cutoff=0.8) for w in these)
+
+    return _missing(asked_words, words) and _missing(words, asked_words)
+
+
 def _when(event) -> str:
     start = event.start
     if isinstance(start, datetime):
@@ -302,6 +323,9 @@ async def async_remove_event(
     now: datetime,
     user_message: str | None = None,
     previous_reply: str = "",
+    language: str | None = None,
+    speaker: str | None = None,
+    context: str = "",
 ) -> str:
     """Remove the one event the user named. Never raises; errors go back to the model.
 
@@ -313,9 +337,10 @@ async def async_remove_event(
             "[Not removed: no calendar that allows removing events is available to "
             "you. Tell the user it has to be exposed to Assist first.]"
         )
-    wanted = str(arguments.get("calendar") or "").strip().lower()
-    if wanted:
-        calendars = [c for c in calendars if wanted in c[1].lower() or wanted == c[0]] or calendars
+    calendars, elsewhere = CalendarChoice(
+        hass, calendars, arguments, speaker=speaker, user_message=user_message,
+        context=context, language=language,
+    ).for_removing()
     asked = str(arguments.get("summary") or "").strip()
     try:
         if arguments.get("day") in (None, ""):
@@ -330,20 +355,39 @@ async def async_remove_event(
     except WhenError as exc:
         return f"[Not removed: {exc}]"
 
-    found = []  # (entity, calendar name, event)
-    for entity_id, name in calendars:
-        entity = hass.data["calendar"].get_entity(entity_id)
-        if entity is None:
-            continue
-        try:
-            events = await entity.async_get_events(hass, start, end)
-        except Exception:  # noqa: BLE001
-            _LOGGER.exception("AI Plugin: reading %s failed", entity_id)
-            continue
-        found.extend((entity, name, ev) for ev in events)
-    matching = _narrow(
-        [f for f in found if _matches(asked, f[2].summary or "")], asked, arguments.get("at")
-    )
+    async def _events_in(where: list[tuple[str, str]]) -> tuple[list, list]:
+        """(all events, those that match), each (entity, calendar name, event)."""
+        found = []
+        for entity_id, name in where:
+            entity = hass.data["calendar"].get_entity(entity_id)
+            if entity is None:
+                continue
+            try:
+                events = await entity.async_get_events(hass, start, end)
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("AI Plugin: reading %s failed", entity_id)
+                continue
+            found.extend((entity, name, ev) for ev in events)
+        return found, _narrow(
+            [f for f in found if _matches(asked, f[2].summary or "")], asked, arguments.get("at")
+        )
+
+    found, matching = await _events_in(calendars)
+    # Not in the speaker's own calendar, but in someone else's: never removed
+    # without asking, only pointed out.
+    if elsewhere and asked and all(_only_partly(asked, f[2].summary or "") for f in matching):
+        _, theirs = await _events_in(elsewhere)
+        if matching:
+            theirs = [f for f in theirs if not _only_partly(asked, f[2].summary or "")]
+        if theirs:
+            listed = "; ".join(
+                f"{ev.summary}, {_when(ev)}, in {name}" for _, name, ev in theirs[:_LISTED]
+            )
+            return (
+                f"[Not removed: the speaker's own calendar has nothing like that {span}, "
+                f"but another person's has: {listed}. Ask whether to remove it there, naming "
+                f"the calendar; only after a yes call again with calendar {theirs[0][1]!r}.]"
+            )
 
     if not matching:
         what = f"nothing called {asked!r}" if asked else "no event"
@@ -362,8 +406,11 @@ async def async_remove_event(
         )
 
     entity, name, event = matching[0]
-    if user_message is not None and not _named_by_user(
-        event.summary or "", user_message, previous_reply
+    # Named in full by the reply a "yes" answers: that settles a partial match.
+    confirmed = _words(event.summary or "") <= _words(previous_reply)
+    if user_message is not None and (
+        not _named_by_user(event.summary or "", user_message, previous_reply)
+        or (not confirmed and _only_partly(asked, event.summary or ""))
     ):
         return (
             f"[Not removed: the user has not named {event.summary!r}. Ask whether "

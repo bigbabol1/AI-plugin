@@ -97,6 +97,9 @@ keywords:
   narration:     ["sprawdzam", "szukam", "patrzę", "zaraz sprawdzę", "zaraz poszukam"]
 
 patterns:
+  # Asking to learn the speaker's voice, optionally with their name: voice enrollment starts in code.
+  voice_enroll_request:
+    - '^(?:proszę[,\s]+)?(?:naucz\s+się|zapamiętaj|poznaj|rozpoznaj)\s+(?:mojego\s+głosu|mój\s+głos)(?:\s+proszę)?(?:[,.!]?\s*(?:jestem|to\s+ja)\s+(?P<name>[\wąćęłńóśźż''-]+))?\s*[.!?]*$'
   # A diary note about the weather: never kept, whatever the writer does.
   diary_weather:
     - '\b(?:pogod\w*|prognoz\w*)'
@@ -224,6 +227,9 @@ patterns:
   # A calendar entry that repeats every year unless asked otherwise. A party is one day.
   yearly_event:
     - '\burodzin(?:y|ach|om)?\b'
+  # The speaker asks about their own: "my calendar", "do I have anything".
+  first_person:
+    - '\b(?:ja|mam|mnie|mój|moj\w*|moim)\b'
   # "When I say ...": a routine by phrase, which cannot be saved yet.
   phrase_routine:
     - '^(?:kiedy|gdy|jak)\s+powiem\b'

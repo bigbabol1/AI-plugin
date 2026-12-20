@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from typing import Any
 
 from ..i18n import L, SUPPORTED_LANGS
@@ -187,6 +188,74 @@ def claims_saved(reply: str) -> bool:
         for code in SUPPORTED_LANGS
         for rx in L.pattern_list("saved_claim", code)
     )
+
+
+_THE_USER_RE = re.compile(r"\bthe (?:user|speaker)(?:'s|’s)?(?=\W|$)", re.IGNORECASE)
+_BARE_USER_POSS_RE = re.compile(r"\buser(?:'s|’s)(?=\W|$)", re.IGNORECASE)
+_I_FIXED = (
+    (re.compile(r"\b(?:I am|I'm|I’m)\b"), "{n} is"),
+    (re.compile(r"\b(?:I have|I've|I’ve)\b"), "{n} has"),
+    (re.compile(r"\bI don't\b|\bI don’t\b"), "{n} doesn't"),
+    (re.compile(r"\bI do not\b"), "{n} does not"),
+    (re.compile(r"\bI'd\b|\bI’d\b"), "{n} would"),
+    (re.compile(r"\bI'll\b|\bI’ll\b"), "{n} will"),
+)
+_I_VERB_RE = re.compile(
+    r"\bI((?:\s+(?:always|usually|often|never|also|really|sometimes|only|still))*)"
+    r"\s+([A-Za-z]+)\b"
+)
+# Words after "I" that keep their form: "I was", "I can", "I didn't".
+_KEEP_AFTER_I = {
+    "was", "can", "could", "will", "would", "should", "must", "might", "may",
+    "did", "didn't", "cannot", "can't", "won't", "wouldn't", "shouldn't",
+    "couldn't", "used", "had", "need", "ought",
+}
+_IRREGULAR = {"have": "has", "do": "does", "go": "goes", "be": "is", "am": "is"}
+_MY_RE = re.compile(r"\b(?:my|mine)\b", re.IGNORECASE)
+_ME_RE = re.compile(r"\bme\b", re.IGNORECASE)
+_MYSELF_RE = re.compile(r"\bmyself\b", re.IGNORECASE)
+
+
+def _third_person(verb: str) -> str:
+    low = verb.lower()
+    if low in _KEEP_AFTER_I:
+        return verb
+    if low in _IRREGULAR:
+        return _IRREGULAR[low]
+    if low.endswith(("s", "sh", "ch", "x", "z", "o")):
+        return verb + "es"
+    if len(low) > 1 and low.endswith("y") and low[-2] not in "aeiou":
+        return verb[:-1] + "ies"
+    return verb + "s"
+
+
+def name_the_speaker(fact: str, name: str, lang: str = "en") -> str:
+    """Write a fact about the speaker with their name instead of "the user".
+
+    Two people share a home: "the user likes pop" said nothing about whose
+    fact it is once read anywhere but that person's own store, and a voice
+    taken for the wrong person applied it silently. "the user" becomes the
+    name in any language; I, my and me only in English, where the verb can
+    be put in the third person ("I like tea" -> "Anna likes tea").
+    """
+    name = (name or "").strip()
+    if not fact or not name:
+        return fact
+    text = _THE_USER_RE.sub(
+        lambda m: f"{name}'s" if m.group(0).lower().endswith(("'s", "’s")) else name,
+        fact,
+    )
+    text = _BARE_USER_POSS_RE.sub(f"{name}'s", text)
+    if lang.split("-")[0].lower() != "en" or _detect_lang(text) == "de":
+        return text
+    for rx, repl in _I_FIXED:
+        text = rx.sub(repl.format(n=name), text)
+    text = _I_VERB_RE.sub(
+        lambda m: f"{name}{m.group(1)} {_third_person(m.group(2))}", text
+    )
+    text = _MYSELF_RE.sub("themselves", text)
+    text = _MY_RE.sub(f"{name}'s", text)
+    return _ME_RE.sub(name, text)
 
 
 TOOL_NAMES = {"remember", "recall", "forget"}

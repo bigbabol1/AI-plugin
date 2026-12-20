@@ -41,6 +41,28 @@ def _hvac_mode(mode: str) -> str | None:
     return m if m in _HVAC_MODES else None
 
 
+# Presets that mean "follow the schedule", for thermostats that keep their
+# schedule in a preset instead of an "auto" HVAC mode (Netatmo calls it
+# "schedule"). Checked in this order before falling back to "none".
+_SCHEDULE_PRESETS = ("schedule", "program", "programm", "zeitplan", "auto", "automatic")
+
+
+def _schedule_preset(presets: list[str]) -> str | None:
+    """The preset that hands a thermostat back to its schedule, or None.
+
+    A thermostat without an "auto" HVAC mode may still follow a schedule:
+    RoomMind's room thermostats offer only off and heat, and their preset
+    "none" ends a manual target so the schedule applies again. Asked for
+    "back to the schedule", the plugin said there was no schedule mode
+    (2026-12-15).
+    """
+    by_lower = {p.lower(): p for p in presets}
+    for name in _SCHEDULE_PRESETS:
+        if name in by_lower:
+            return by_lower[name]
+    return by_lower.get("none")
+
+
 class ClimateToolsMixin:
     """set_climate_mode."""
 
@@ -139,12 +161,34 @@ class ClimateToolsMixin:
 
         changed: list[str] = []
         already: list[str] = []
+        scheduled: list[str] = []
+        scheduled_already: list[str] = []
         for entry in sorted(targets, key=lambda e: e.entity_id):
             eid = entry.entity_id
             st = hass.states.get(eid)
             if st is None or st.state in ("unavailable", "unknown"):
                 return f"[set_climate_mode failed: {eid} is unavailable]"
             supported = [_s(m) for m in st.attributes.get("hvac_modes") or ()]
+            if supported and hvac_mode == "auto" and "auto" not in supported:
+                presets = [_s(p) for p in st.attributes.get("preset_modes") or ()]
+                preset = _schedule_preset(presets)
+                if preset is not None:
+                    if _s(st.attributes.get("preset_mode")) == preset:
+                        scheduled_already.append(eid)
+                        continue
+                    try:
+                        await hass.services.async_call(
+                            "climate",
+                            "set_preset_mode",
+                            {"preset_mode": preset},
+                            target={"entity_id": eid},
+                            blocking=True,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        _LOGGER.exception("AI Plugin set_climate_mode failed")
+                        return f"[set_climate_mode failed: {exc}]"
+                    scheduled.append(eid)
+                    continue
             if supported and hvac_mode not in supported:
                 return (
                     f"[set_climate_mode failed: {eid} has no {hvac_mode!r} "
@@ -171,6 +215,10 @@ class ClimateToolsMixin:
             parts.append(f"set {', '.join(changed)} to {hvac_mode}")
         if already:
             parts.append(f"{', '.join(already)} already {hvac_mode}")
+        if scheduled:
+            parts.append(f"{', '.join(scheduled)} back on its schedule, the manual target is cleared")
+        if scheduled_already:
+            parts.append(f"{', '.join(scheduled_already)} already follows its schedule")
         out = "OK — " + "; ".join(parts)
         _LOGGER.debug("set_climate_mode -> %s", out)
         return out

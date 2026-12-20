@@ -210,3 +210,71 @@ async def test_service_error_is_reported_as_a_failure(registries) -> None:
     hass.services.async_call.side_effect = RuntimeError("cloud timeout")
     out = await HALocalToolRegistry(hass)._set_climate_mode(mode="auto")
     assert out == "[set_climate_mode failed: cloud timeout]"
+
+
+# --- Schedule kept in a preset (RoomMind, Netatmo) --------------------------
+
+
+def _preset_thermostat(preset: str, presets: list[str], modes=("off", "heat")):
+    areas = [_area("office", "office", ("Büro",))]
+    ents = [_entity("climate.roommind_office", area_id="office")]
+    st = _state("heat", "office", modes)
+    st.attributes["preset_modes"] = list(presets)
+    st.attributes["preset_mode"] = preset
+    return _make_hass(areas, ents, {"climate.roommind_office": st})
+
+
+def _calls(hass) -> list[tuple]:
+    return [
+        (args[1], kwargs["target"]["entity_id"], args[2])
+        for args, kwargs in hass.services.async_call.await_args_list
+    ]
+
+
+async def test_back_to_schedule_clears_a_roommind_hold(registries) -> None:
+    """RoomMind rooms offer only off and heat; preset none ends the
+    manual target. Asked 'set the office back to the schedule', the
+    plugin said there was no schedule mode (2026-12-15)."""
+    hass, *regs = _preset_thermostat("manual", ["none", "comfort", "eco", "manual"])
+    registries(*regs)
+    out = await HALocalToolRegistry(hass)._set_climate_mode(mode="schedule", area="office")
+    assert out.startswith("OK")
+    assert "back on its schedule" in out
+    assert _calls(hass) == [
+        ("set_preset_mode", "climate.roommind_office", {"preset_mode": "none"})
+    ]
+
+
+async def test_back_to_schedule_when_already_on_it_makes_no_call(registries) -> None:
+    hass, *regs = _preset_thermostat("none", ["none", "comfort", "eco", "manual"])
+    registries(*regs)
+    out = await HALocalToolRegistry(hass)._set_climate_mode(mode="auto", name="office")
+    assert out.startswith("OK")
+    assert "already follows its schedule" in out
+    assert _calls(hass) == []
+
+
+async def test_a_named_schedule_preset_wins_over_none(registries) -> None:
+    hass, *regs = _preset_thermostat("away", ["none", "away", "Schedule", "Frost Guard"])
+    registries(*regs)
+    await HALocalToolRegistry(hass)._set_climate_mode(mode="Zeitplan", name="office")
+    assert _calls(hass) == [
+        ("set_preset_mode", "climate.roommind_office", {"preset_mode": "Schedule"})
+    ]
+
+
+async def test_no_auto_mode_and_no_schedule_preset_is_still_refused(registries) -> None:
+    hass, *regs = _preset_thermostat("eco", ["eco", "comfort"])
+    registries(*regs)
+    out = await HALocalToolRegistry(hass)._set_climate_mode(mode="auto", name="office")
+    assert out.startswith("[")
+    assert _calls(hass) == []
+
+
+async def test_a_thermostat_with_an_auto_mode_keeps_using_it(registries) -> None:
+    hass, *regs = _preset_thermostat("none", ["none", "away"], modes=("off", "heat", "auto"))
+    registries(*regs)
+    await HALocalToolRegistry(hass)._set_climate_mode(mode="auto", name="office")
+    assert _calls(hass) == [
+        ("set_hvac_mode", "climate.roommind_office", {"hvac_mode": "auto"})
+    ]

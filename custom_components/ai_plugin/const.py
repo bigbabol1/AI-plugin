@@ -135,6 +135,10 @@ MAX_DIARY_DAYS = 365
 # Off: each person sees their own notes and those of unrecognised voices.
 CONF_DIARY_SHARE = "diary_share"
 DEFAULT_DIARY_SHARE = False
+# Saved facts of everyone in the home reach every conversation, under each
+# person's name. Off: a speaker sees only their own facts.
+CONF_FACTS_SHARE = "facts_share"
+DEFAULT_FACTS_SHARE = False
 # Built-in features that can be switched off (Configure -> Tools), for homes
 # that bring their own timers, alarms or announcements. All on by default.
 # Off, a feature's tools leave the tool list, its rules leave the prompt, its

@@ -28,6 +28,7 @@ from ..const import (
     CONF_DIARY_DAYS,
     CONF_DIARY_ENABLED,
     CONF_DIARY_SHARE,
+    CONF_FACTS_SHARE,
     CONF_ENABLE_THINKING,
     CONF_FEEDBACK_LOOP_DEVICES,
     CONF_LOCATION_BIAS,
@@ -65,6 +66,7 @@ from ..const import (
     DEFAULT_DIARY_DAYS,
     DEFAULT_DIARY_ENABLED,
     DEFAULT_DIARY_SHARE,
+    DEFAULT_FACTS_SHARE,
     MAX_DIARY_DAYS,
     MAX_CONVERSATION_MEMORY,
     DEFAULT_ENABLE_THINKING,
@@ -194,6 +196,10 @@ def _memory_schema(current: dict[str, Any]) -> vol.Schema:
                     mode=selector.NumberSelectorMode.BOX,
                 )
             ),
+            vol.Optional(
+                CONF_FACTS_SHARE,
+                default=current.get(CONF_FACTS_SHARE, DEFAULT_FACTS_SHARE),
+            ): selector.BooleanSelector(),
             vol.Optional(
                 CONF_DIARY_ENABLED,
                 default=current.get(CONF_DIARY_ENABLED, DEFAULT_DIARY_ENABLED),

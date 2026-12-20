@@ -896,8 +896,75 @@ async def test_delete_screen_removes_fingerprints(satellites) -> None:
     flow = _Flow(mgr)
     menu = await flow.async_step_voice_id()
     assert "Anna: 3 samples" in menu["description_placeholders"]["status"]
-    result = await flow.async_step_voice_id_delete({"person": "person.anna"})
+    result = await flow.async_step_voice_id_delete({"voices": ["person.anna"]})
     assert result["reason"] == "voice_id_deleted" and mgr.profile_summary() == {}
+
+
+async def _enroll_on(mgr: VoiceIDManager, person_id: str, device_id: str, n: int) -> None:
+    for _ in range(n):
+        await mgr._async_add_sample(person_id, _unit(1), device_id)
+
+
+async def test_one_satellites_samples_can_go_while_the_others_stay() -> None:
+    mgr = _manager([ANNA, BEN])
+    await _enroll_on(mgr, "person.anna", "sat1", 3)
+    await _enroll_on(mgr, "person.anna", "sat2", 2)
+    await _enroll_on(mgr, "person.ben", "sat1", 4)
+    assert await mgr.async_delete_samples("person.anna", "sat1") == 3
+    assert mgr.device_summary() == {"person.anna": {"sat2": 2}, "person.ben": {"sat1": 4}}
+    # Nothing recorded there, nothing removed.
+    assert await mgr.async_delete_samples("person.anna", "sat1") == 0
+    # The last satellite's samples take the whole voice with them.
+    assert await mgr.async_delete_samples("person.anna", "sat2") == 2
+    assert mgr.device_summary() == {"person.ben": {"sat1": 4}}
+    assert await mgr.async_delete_samples("person.ben") == 4
+    assert not mgr.has_profiles()
+
+
+async def test_delete_screen_offers_each_satellite_on_its_own(satellites) -> None:
+    mgr = _manager([ANNA, BEN])
+    await _enroll_on(mgr, "person.anna", "sat1", 3)
+    await _enroll_on(mgr, "person.anna", "gone", 2)
+    await _enroll_on(mgr, "person.ben", "sat1", 4)
+    flow = _Flow(mgr)
+    flow.hass.states.get = MagicMock(
+        return_value=SimpleNamespace(attributes={"friendly_name": "Kitchen"})
+    )
+    with patch("homeassistant.helpers.device_registry.async_get") as dev_reg:
+        dev_reg.return_value.async_get.return_value = None
+        form = await flow.async_step_voice_id_delete()
+    selector_mod = sys.modules["homeassistant.helpers"].selector
+    config = selector_mod.SelectSelectorConfig.call_args
+    labels = {o["value"]: o["label"] for o in config.kwargs["options"]}
+    assert form["step_id"] == "voice_id_delete"
+    assert config.kwargs["multiple"] is True
+    assert labels == {
+        "person.anna": "Anna: all 5 samples",
+        "person.anna|gone": "Anna: only a removed satellite (2 samples)",
+        "person.anna|sat1": "Anna: only Kitchen (3 samples)",
+        "person.ben": "Ben: all 4 samples (Kitchen)",
+    }
+    result = await flow.async_step_voice_id_delete({"voices": ["person.anna|sat1"]})
+    assert result["reason"] == "voice_id_deleted"
+    assert mgr.device_summary() == {"person.anna": {"gone": 2}, "person.ben": {"sat1": 4}}
+
+
+async def test_delete_screen_whole_voice_wins_over_one_satellite(satellites) -> None:
+    mgr = _manager([ANNA])
+    await _enroll_on(mgr, "person.anna", "sat1", 3)
+    await _enroll_on(mgr, "person.anna", "sat2", 2)
+    flow = _Flow(mgr)
+    result = await flow.async_step_voice_id_delete({"voices": ["person.anna|sat1", "person.anna"]})
+    assert result["reason"] == "voice_id_deleted" and mgr.device_summary() == {}
+
+
+async def test_delete_screen_with_nothing_picked_deletes_nothing(satellites) -> None:
+    mgr = _manager([ANNA])
+    await _enroll_on(mgr, "person.anna", "sat1", 3)
+    flow = _Flow(mgr)
+    with patch("homeassistant.helpers.device_registry.async_get"):
+        result = await flow.async_step_voice_id_delete({"voices": []})
+    assert result["type"] == "form" and mgr.device_summary() == {"person.anna": {"sat1": 3}}
 
 
 async def test_settings_screen_saves_options(satellites) -> None:
@@ -932,3 +999,117 @@ def test_session_stops_claiming_turns_once_the_feature_is_off() -> None:
     assert off.sessions.active("sat1")
     assert not off.enrollment_active("sat1")
     assert not off.wants_follow_up("sat1")
+
+
+# ── the answer to "which of these people are you?" ───────────────────────────
+
+
+async def _asked(mgr):
+    orch = _voice_orch(mgr)
+    orch._turn_speakers = {}
+    assert "NOT started" in orch._start_voice_enrollment({}, "sat1", "en")
+    return orch
+
+
+async def test_a_misheard_name_starts_the_enrollment() -> None:
+    """2026-12-17: the name came back from speech-to-text as "I'm armed"; left
+    to the model it was "I didn't quite catch that" on every later turn."""
+    mgr = _manager([ANNA, BEN])
+    orch = await _asked(mgr)
+    reply = await orch.async_process(
+        message="I'm bent.", conversation_id="c1", language="en", device_id="sat1"
+    )
+    assert mgr.sessions.get("sat1").person_id == "person.ben"
+    assert "Ben" in reply and "What did you do today?" in reply
+    orch._provider.async_chat.assert_not_called()
+
+
+async def test_no_name_is_asked_again_once() -> None:
+    mgr = _manager([ANNA, BEN])
+    orch = await _asked(mgr)
+    reply = await orch.async_process(
+        message="Orange.", conversation_id="c1", language="en", device_id="sat1"
+    )
+    assert reply == "Sorry, I didn't catch that. Which of these are you: Anna, Ben?"
+    assert not mgr.sessions.active("sat1")
+    assert orch._enroll_name_answer("Turn on the light", "sat1", "en") is None
+    assert orch._enroll_name_answer("Anna", "sat1", "en") is None  # asked once only
+
+
+def test_a_longer_answer_goes_to_the_model() -> None:
+    mgr = _manager([ANNA, BEN])
+    orch = _voice_orch(mgr)
+    orch._turn_speakers = {}
+    orch._start_voice_enrollment({}, "sat1", "en")
+    assert orch._enroll_name_answer("What is the weather like tomorrow in town?", "sat1", "en") is None
+
+
+def test_the_question_expires() -> None:
+    mgr = _manager([ANNA, BEN])
+    orch = _voice_orch(mgr)
+    orch._enroll_ask = {"sat1": (0.0, False)}
+    assert orch._enroll_name_answer("Anna", "sat1", "en") is None
+
+
+def test_only_the_asking_satellite_takes_the_name() -> None:
+    mgr = _manager([ANNA, BEN])
+    orch = _voice_orch(mgr)
+    orch._turn_speakers = {}
+    orch._start_voice_enrollment({}, "sat1", "en")
+    assert orch._enroll_name_answer("Anna", "sat2", "en") is None
+    assert "What did you do today?" in orch._enroll_name_answer("Anna", "sat1", "en")
+
+
+def test_a_request_is_not_taken_for_a_name() -> None:
+    """"learn" scored 0.6 against a name starting "Arn" and picked that person."""
+    mgr = _manager([_person("person.arno", "Arno"), BEN])
+    assert mgr.find_person("Learn my voice.") is None
+    assert mgr.find_person("Arnold") == "person.arno"
+    assert mgr.find_person("Bend") == "person.ben"
+
+
+# ── "learn my voice" in code ─────────────────────────────────────────────────
+
+
+async def test_learn_my_voice_asks_who_without_the_model() -> None:
+    """2026-12-17: the model copied "Are you … or …?" from a failed earlier
+    turn without calling the tool, so the answer had nothing to go to."""
+    mgr = _manager([ANNA, BEN])
+    orch = _voice_orch(mgr)
+    orch._turn_speakers = {}
+    reply = await orch.async_process(
+        message="Yeah, learn my voice.", conversation_id="c1", language="en", device_id="sat1"
+    )
+    assert reply == "Which of these are you: Anna, Ben?"
+    orch._provider.async_chat.assert_not_called()
+    reply = await orch.async_process(
+        message="I'm Ben.", conversation_id="c1", language="en", device_id="sat1"
+    )
+    assert mgr.sessions.get("sat1").person_id == "person.ben"
+    assert "What did you do today?" in reply
+
+
+async def test_learn_my_voice_with_a_name_starts_at_once() -> None:
+    mgr = _manager([ANNA, BEN])
+    orch = _voice_orch(mgr)
+    orch._turn_speakers = {}
+    reply = await orch.async_process(
+        message="Lerne meine Stimme, ich bin Anna.", conversation_id="c1",
+        language="de", device_id="sat1",
+    )
+    assert mgr.sessions.get("sat1").person_id == "person.anna"
+    assert "Anna" in reply
+    orch._provider.async_chat.assert_not_called()
+
+
+def test_learn_my_voice_off_goes_to_the_model() -> None:
+    mgr = _manager([ANNA], options={"voice_id_voice_enroll": False})
+    orch = _voice_orch(mgr)
+    assert orch._enroll_request("Learn my voice.", "sat1", "en") is None
+
+
+def test_other_voice_talk_is_not_a_request() -> None:
+    mgr = _manager([ANNA, BEN])
+    orch = _voice_orch(mgr)
+    assert orch._enroll_request("What did you learn about my voice?", "sat1", "en") is None
+    assert orch._enroll_request("Learn my voice and turn off the light", "sat1", "en") is None

@@ -281,3 +281,44 @@ async def test_a_note_still_answers_a_question_about_the_user() -> None:
 def test_who_the_question_is_about(text, expected) -> None:
     from custom_components.ai_plugin.orchestrator.online import _speaks_of_the_user
     assert _speaks_of_the_user(text) is expected
+
+
+def _with_people(orch, *names):
+    people = []
+    for name in names:
+        st = MagicMock()
+        st.attributes = {"friendly_name": name}
+        people.append(st)
+    orch._hass.states.async_all = MagicMock(return_value=people)
+    return orch
+
+
+async def test_no_forced_search_about_someone_who_lives_here() -> None:
+    """2026-12-17: "What do you know about Anna?" was answered from her saved
+    facts, then the forced search for "Anna" replaced it with a soccer league."""
+    orch = _with_people(_orch_answering([]), "Anna Example", "Ben")
+    await orch.async_process("What do you know about Anna?", "c3", "en")
+    orch._web_search.async_search.assert_not_awaited()
+
+
+async def test_forced_search_still_runs_for_someone_else() -> None:
+    orch = _with_people(_orch_answering([]), "Anna Example", "Ben")
+    await orch.async_process("What do you know about Annapurna right now?", "c4", "en")
+    orch._web_search.async_search.assert_awaited_once()
+
+
+async def test_forced_search_keeps_the_turns_tool_list() -> None:
+    """2026-12-17: the forced search re-ran the model with the read-only list,
+    so the request differed from its first token and 11,700 tokens were read
+    in again (7.9 s). The list stays the same; actions are refused instead."""
+    orch = _orch_answering([])
+    schemas = [
+        {"type": "function", "function": {"name": "HassTurnOn", "parameters": {}}},
+        {"type": "function", "function": {"name": "web_search", "parameters": {}}},
+    ]
+    orch._tool_schemas_for = lambda *a: schemas
+    await orch.async_process("What is going on right now?", "c5", "en")
+    orch._web_search.async_search.assert_awaited_once()
+    calls = orch._provider.async_chat.await_args_list
+    assert len(calls) >= 2
+    assert all(c.args[1] == calls[0].args[1] for c in calls[1:])

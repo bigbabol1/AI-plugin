@@ -844,10 +844,37 @@ async def test_the_retry_for_a_later_command_can_only_schedule(track) -> None:
     )
     reply = await orch.async_process("Turn off the TV in 30 minutes.", "c3", "en")
     assert reply == "TV off in 30 minutes."
-    retry = orch._provider.async_chat.await_args_list[1]
-    offered = {t["function"]["name"] for t in retry.args[1]}
-    assert "schedule_action" in offered and "HassTurnOff" not in offered
+    first, retry = orch._provider.async_chat.await_args_list[:2]
+    # The same list as the turn, for the prompt cache; the actuators are refused.
+    assert retry.args[1] == first.args[1]
+    assert "schedule_action" in {t["function"]["name"] for t in retry.args[1]}
     assert any("LATER" in (m.get("content") or "") for m in retry.args[0])
+
+
+async def test_the_retry_for_a_later_command_refuses_to_act_now(track) -> None:
+    orch, _ = _wired()
+    orch._mcp.get_tool_schemas = MagicMock(return_value=[
+        {"type": "function", "function": {"name": "HassTurnOff"}},
+    ])
+    orch._mcp.call_tool = AsyncMock(return_value="ok")
+    _chatting(
+        orch,
+        ChatResponse(content="Okay.", tool_calls=[]),
+        ChatResponse(content=None, tool_calls=[ToolCall(
+            id="c1", name="HassTurnOff", arguments={"name": "TV"},
+        )]),
+        ChatResponse(content=None, tool_calls=[ToolCall(
+            id="c2", name="schedule_action",
+            arguments={"command": "turn off the tv", "in_minutes": 30},
+        )]),
+        ChatResponse(content="TV off in 30 minutes.", tool_calls=[]),
+    )
+    reply = await orch.async_process("Turn off the TV in 30 minutes.", "c5", "en")
+    assert reply == "TV off in 30 minutes."
+    orch._mcp.call_tool.assert_not_called()
+    third = orch._provider.async_chat.await_args_list[2]
+    assert any("Not run" in str(m.get("content")) for m in third.args[0])
+    assert [job.text for job in orch._scheduler.jobs()] == ["turn off the tv"]
 
 
 async def test_a_lights_turn_that_also_set_a_reminder_keeps_its_voice(track) -> None:

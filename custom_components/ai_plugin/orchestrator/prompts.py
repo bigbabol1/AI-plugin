@@ -152,12 +152,24 @@ class PromptBlocksMixin:
             )
         ):
             facts = ""
+        household = await self._build_household_facts_block(
+            user_id, known=bool(speaker or signed_in)
+        )
+        if (
+            household
+            and system_prompt is not None
+            and await self._context_mgr.newest_block_is(
+                conversation_id, _HOUSEHOLD_MARKER, household, system_prompt, tool_tokens
+            )
+        ):
+            household = ""
         parts = [
             self._build_time_block(),
             _speaker_block(
                 speaker, speaker_checked, self._memory_enabled(), signed_in=signed_in
             ),
             facts,
+            household,
         ]
         last = self._last_entities.get(conversation_id)
         if last:
@@ -229,6 +241,62 @@ class PromptBlocksMixin:
             f"{numbered}"
         )
 
+    async def _build_household_facts_block(
+        self, user_id: str | None, known: bool = True
+    ) -> str:
+        """The facts of the other people in the home, under their names, when
+        facts are shared (Configure -> Memory).
+
+        Each person's facts live in their own store, so "what do you know about
+        Anna?" from Ben found nothing although Anna had five facts (2026-12-13).
+        Listed without numbers: forget works only on the speaker's own
+        numbered [USER FACTS]. With the speaker unknown, everyone is listed and
+        the model is told it does not know which of them is speaking.
+        """
+        if self._memory is None or not getattr(self, "_facts_share", False):
+            return ""
+        hass = getattr(self, "_hass", None)
+        if hass is None:
+            return ""
+        try:
+            from ..tools.memory import _memory_path  # noqa: PLC0415
+            config_dir = self._memory._config_dir
+            own = _memory_path(config_dir, user_id)
+            people: list[tuple[str, str]] = []
+            for state in hass.states.async_all("person"):
+                key = state.attributes.get("user_id") or (
+                    "person_" + state.entity_id.split(".", 1)[-1]
+                )
+                path = _memory_path(config_dir, str(key))
+                if path != own:
+                    name = state.attributes.get("friendly_name") or state.entity_id
+                    people.append((str(name), path))
+            loop = asyncio.get_running_loop()
+            sections = []
+            for name, path in sorted(people):
+                facts = await loop.run_in_executor(None, self._memory._load, path)
+                if facts:
+                    sections.append(f"{name}:\n" + "\n".join(f"- {f}" for f in facts))
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("AI Plugin: could not read household facts", exc_info=True)
+            return ""
+        if not sections:
+            return ""
+        who = (
+            "Facts saved by the other people who live here, under each "
+            "person's name. They are not about the person speaking now, and "
+            "their preferences do not apply to them."
+            if known
+            else "Facts saved by the people who live here, under each person's "
+            "name. Who is speaking now is not known: do not assume it is one of "
+            "them, and do not apply their preferences."
+        )
+        return (
+            f"{_HOUSEHOLD_MARKER}{who} Use them to answer questions about these "
+            "people. They cannot be removed with forget.\n"
+            + "\n".join(sections)
+        )
+
     async def _build_location_block(self) -> str:
         """Render the resolved home location as a prompt block.
 
@@ -282,6 +350,7 @@ class PromptBlocksMixin:
 
 
 _FACTS_MARKER = "[USER FACTS]\n"
+_HOUSEHOLD_MARKER = "[HOUSEHOLD FACTS]\n"
 
 
 def _speaker_block(

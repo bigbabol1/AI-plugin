@@ -22,6 +22,7 @@ ARMED_TIMEOUT_SECONDS = 300.0
 _PROMPTS: dict[str, dict[str, object]] = {
     "en": {
         "retry": "Sorry, I didn't catch that.",
+        "who": "Which of these are you: {names}?",
         "start": "Let's learn your voice, {name}. I'll ask you {n} short questions; just answer in a full sentence.",
         "questions": [
             "What did you do today?",
@@ -40,6 +41,7 @@ _PROMPTS: dict[str, dict[str, object]] = {
     },
     "de": {
         "retry": "Entschuldige, das habe ich nicht verstanden.",
+        "who": "Wer von diesen bist du: {names}?",
         "start": "Lass uns deine Stimme lernen, {name}. Ich stelle dir {n} kurze Fragen, antworte einfach in einem ganzen Satz.",
         "questions": [
             "Was hast du heute gemacht?",
@@ -58,6 +60,7 @@ _PROMPTS: dict[str, dict[str, object]] = {
     },
     "nl": {
         "retry": "Sorry, dat verstond ik niet.",
+        "who": "Wie van hen ben jij: {names}?",
         "start": "Laten we je stem leren, {name}. Ik stel je {n} korte vragen; antwoord gewoon in een hele zin.",
         "questions": [
             "Wat heb je vandaag gedaan?",
@@ -76,6 +79,7 @@ _PROMPTS: dict[str, dict[str, object]] = {
     },
     "fr": {
         "retry": "Désolé, je n'ai pas compris.",
+        "who": "Lequel de ces prénoms est le tien : {names} ?",
         "start": "Apprenons ta voix, {name}. Je vais te poser {n} questions courtes ; réponds simplement par une phrase complète.",
         "questions": [
             "Qu'as-tu fait aujourd'hui ?",
@@ -94,6 +98,7 @@ _PROMPTS: dict[str, dict[str, object]] = {
     },
     "es": {
         "retry": "Perdona, no te he entendido.",
+        "who": "¿Quién de ellos eres: {names}?",
         "start": "Vamos a aprender tu voz, {name}. Te haré {n} preguntas cortas; responde con una frase completa.",
         "questions": [
             "¿Qué has hecho hoy?",

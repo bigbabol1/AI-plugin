@@ -556,7 +556,11 @@ def ws_voice(hass, connection, msg):  # noqa: D103
     entry, data = _need_entry(hass, connection, msg)
     if entry is None:
         return
-    from ..config_flow.voice_id_steps import mic_group_rooms, satellites  # noqa: PLC0415
+    from ..config_flow.voice_id_steps import (  # noqa: PLC0415
+        device_names,
+        mic_group_rooms,
+        satellites,
+    )
 
     mgr = data.get("voice_id")
     if mgr is None:
@@ -565,15 +569,20 @@ def ws_voice(hass, connection, msg):  # noqa: D103
     persons = mgr.persons()
     rooms = mic_group_rooms(hass, mgr)
     summary = mgr.profile_summary()
+    # One row per satellite that recorded samples, so one satellite's samples
+    # can be deleted on their own.
+    by_device = mgr.device_summary()
+    names = device_names(hass, {d for counts in by_device.values() for d in counts})
     people = []
     for pid, person in sorted(persons.items(), key=lambda kv: str(kv[1].get("name"))):
-        counts = summary.get(pid, {})
+        counts = by_device.get(pid, {})
         people.append({
             "id": pid,
             "name": person.get("name") or pid,
             "samples": sum(counts.values()),
             "rooms": [
-                {"room": rooms.get(g, g or "?"), "samples": n} for g, n in sorted(counts.items())
+                {"room": names[d], "device_id": d, "samples": n}
+                for d, n in sorted(counts.items(), key=lambda kv: names[kv[0]])
             ],
         })
     covered = {g for c in summary.values() for g in c}
@@ -631,6 +640,8 @@ async def ws_voice_enroll(hass, connection, msg):  # noqa: D103
 @websocket_api.websocket_command({
     vol.Required("type"): "ai_plugin/voice/delete",
     vol.Required("person"): str,
+    # Only the samples this satellite recorded; without it the whole voice.
+    vol.Optional("device_id"): str,
     **_ENTRY,
 })
 @websocket_api.require_admin
@@ -639,8 +650,8 @@ async def ws_voice_delete(hass, connection, msg):  # noqa: D103
     entry, data = _need_entry(hass, connection, msg)
     if entry is None:
         return
-    await data["voice_id"].async_delete_profile(msg["person"])
-    connection.send_result(msg["id"], {"deleted": True})
+    removed = await data["voice_id"].async_delete_samples(msg["person"], msg.get("device_id"))
+    connection.send_result(msg["id"], {"deleted": True, "samples": removed})
 
 
 # ── Memory, diary, scheduled ─────────────────────────────────────────────────

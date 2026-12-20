@@ -40,6 +40,9 @@ STORAGE_VERSION = 1
 MAX_SAMPLES_PER_MIC = 40
 NAME_MATCH_MIN = 0.6
 NAME_MATCH_LEAD = 0.2
+# At or above this a name matches whatever letter it starts with ("Mina" for
+# "Nina"); below, only with the same first letter.
+NAME_MATCH_STRONG = 0.7
 # Opening the microphone after the first enrollment question was announced.
 _SPEAKER_BUSY_STATES = {"playing", "buffering"}
 _SPEAKER_POLL_S = 0.2
@@ -183,9 +186,43 @@ class VoiceIDManager:
                 out[pid] = counts
         return out
 
+    def device_summary(self) -> dict[str, dict[str, int]]:
+        """person_id → {device_id: sample count}: which satellite recorded what."""
+        out: dict[str, dict[str, int]] = {}
+        for pid, samples in self._data["profiles"].items():
+            counts: dict[str, int] = {}
+            for s in samples:
+                counts[s.get("device_id", "")] = counts.get(s.get("device_id", ""), 0) + 1
+            if counts:
+                out[pid] = counts
+        return out
+
     async def async_delete_profile(self, person_id: str) -> None:
-        if self._data["profiles"].pop(person_id, None) is not None:
-            await self._async_save()
+        await self.async_delete_samples(person_id)
+
+    async def async_delete_samples(self, person_id: str, device_id: str | None = None) -> int:
+        """Remove a person's samples, or only those one satellite recorded.
+
+        A satellite that moved to a new housing or room sounds different, so its
+        old samples can go while the other satellites keep theirs. Returns how
+        many samples were removed.
+        """
+        samples = self._data["profiles"].get(person_id)
+        if not samples:
+            return 0
+        if device_id is None:
+            kept: list = []
+        else:
+            kept = [s for s in samples if s.get("device_id", "") != device_id]
+        removed = len(samples) - len(kept)
+        if not removed:
+            return 0
+        if kept:
+            self._data["profiles"][person_id] = kept
+        else:
+            del self._data["profiles"][person_id]
+        await self._async_save()
+        return removed
 
     async def _async_add_sample(self, person_id: str, vec, device_id: str) -> None:
         group = self.mic_group(device_id)
@@ -258,11 +295,20 @@ class VoiceIDManager:
         if len(exact) == 1:
             return exact[0]
 
+        def _word(w: str, x: str) -> float:
+            # A weak word match counts only with the same first letter: "armed"
+            # for "Arne" and "learn" for "Arne" score alike, and "Learn my voice"
+            # was taken for a name (2026-12-17).
+            ratio = difflib.SequenceMatcher(None, w, x).ratio()
+            return ratio if ratio >= NAME_MATCH_STRONG or w[:1] == x[:1] else 0.0
+
         def _similarity(person_name: str) -> float:
             full = person_name.casefold()
             whole = difflib.SequenceMatcher(None, wanted, full).ratio()
+            if whole < NAME_MATCH_STRONG and wanted[:1] != full[:1]:
+                whole = 0.0
             words = max(
-                difflib.SequenceMatcher(None, w, x).ratio()
+                _word(w, x)
                 for w in wanted.split()
                 for x in full.split() or [full]
             )

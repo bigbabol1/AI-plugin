@@ -910,7 +910,7 @@ class AIPluginPanel extends HTMLElement {
             <div class="grow"><div style="font-weight:700">${esc(p.name)}</div>
             <div class="small">${p.samples ? `${p.samples} samples` : "not enrolled"}</div></div>
             ${p.samples ? `<div class="wave">${[0, 1, 2, 3, 4].map((i) => `<i style="animation-delay:${i * 0.12}s"></i>`).join("")}</div>` : ""}</div>
-          ${p.rooms.length ? `<div class="bars">${p.rooms.map((r) => `<div class="bar" style="grid-template-columns:1fr 70px 26px"><em>${esc(r.room)}</em><div class="track"><div class="fill" style="width:${Math.min(100, r.samples * 10)}%"></div></div><span>${r.samples}</span></div>`).join("")}</div>` : ""}
+          ${p.rooms.length ? `<div class="bars">${p.rooms.map((r) => `<div class="bar" style="grid-template-columns:1fr 70px 26px 26px"><em>${esc(r.room)}</em><div class="track"><div class="fill" style="width:${Math.min(100, r.samples * 10)}%"></div></div><span>${r.samples}</span><button class="x" title="Delete these samples" data-act="voicedeldev" data-p="${esc(p.id)}" data-d="${esc(r.device_id)}" data-n="${esc(p.name)}" data-r="${esc(r.room)}">×</button></div>`).join("")}</div>` : ""}
           ${enrolling ? `<select data-act="enrollsat">${sats.map((s) => `<option value="${esc(s.device_id)}">${esc(s.name)}</option>`).join("")}</select>
             <div class="row"><button class="btn sm" data-act="enrollgo" data-p="${esc(p.id)}">Start on satellite</button><button class="btn ghost sm" data-act="enrollcancel">Cancel</button></div>`
           : `<div class="row">${v.enabled && sats.length ? `<button class="btn sm" data-act="enroll" data-p="${esc(p.id)}">${p.samples ? "Add samples" : "Enroll"}</button>` : ""}
@@ -1187,6 +1187,12 @@ class AIPluginPanel extends HTMLElement {
       if (!confirm(`Delete the stored voice of ${t.dataset.n}?`)) return;
       await this._ws("ai_plugin/voice/delete", { person: t.dataset.p });
       this._toast("Voice deleted");
+      this._loadTabData();
+    } else if (act === "voicedeldev") {
+      // Only what one satellite recorded, e.g. after it moved or got a new case.
+      if (!confirm(`Delete the samples ${t.dataset.r} recorded of ${t.dataset.n}? The other satellites keep theirs.`)) return;
+      const r = await this._ws("ai_plugin/voice/delete", { person: t.dataset.p, device_id: t.dataset.d });
+      this._toast(`${r.samples} samples deleted`);
       this._loadTabData();
     } else if (act === "forget") {
       if (!confirm(`Forget "${t.dataset.fact}"?`)) return;

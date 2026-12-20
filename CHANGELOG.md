@@ -4,6 +4,76 @@ All notable changes to AI Plugin are documented in this file.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## v1.6.1
+
+### Added
+
+- **Each person's own calendar.** With one calendar exposed, everyone's events went into it,
+  whoever was speaking; with several, it asked every time. A calendar with a person's name
+  in it ("Anna's", "Annas Kalender") is now theirs: new events go into the speaker's
+  (known by voice or login), unless the request names another, and an unknown speaker is
+  asked. "What's on my calendar?" leaves out the other people's, and an event in someone
+  else's calendar is only removed after asking.
+
+- **Share saved facts between people** (Configure -> Memory, off by default). Each
+  person's facts were only ever shown to that person, so "what do you know about Anna?"
+  found nothing when someone else asked, or when the voice was not recognised. With the
+  option on, the facts of everyone else in the home come along in every conversation,
+  under each person's name, and recall lists them too. They are read-only there: each
+  person can still only change or remove their own. Guests can hear them as well.
+
+- **Delete one satellite's voice samples.** Deleting a voice removed every sample of that
+  person. A satellite moved to another room or put in a new case sounds different, and
+  its old samples stop matching. Now **Voice recognition → Delete voice samples** lists
+  each satellite's samples on their own next to the whole voice, and the panel's Voices
+  page has a × next to each satellite. The other satellites keep their samples.
+
+### Fixed
+
+- **Deleting an event takes more than one shared word.** "Delete the yoga class" could
+  remove "Cooking class" when no yoga class was there. An event that matches only partly is
+  now asked about first.
+
+- **"Learn my voice": the name answer is matched in code.** When the assistant asked
+  "which of these are you?", the answer went to the model; a misheard name ("I'm armed"
+  for "Arne") got "I didn't quite catch that", and every later "learn my voice" the same
+  reply. Now the next answer on that satellite, within two minutes, is matched to a person
+  in code, and a short answer naming nobody is asked once more with the names. A weak name
+  match must also start with the same letter, so "Learn my voice" no longer counts as a
+  name. "Learn my voice" itself (in all seven languages, optionally with "I'm <name>") now
+  starts the enrollment in code too: in a conversation where it had failed before, the
+  model asked "Are you … or …?" again without calling the tool.
+
+- **No web search about someone who lives here.** "What do you know about Anna?" with
+  no tool call counted as a question for the web, so a forced search for "Anna" replaced
+  the answer the model had given from her saved facts. A question naming a person of the
+  home is no longer searched by force.
+
+- **"Back to the schedule" works on thermostats without an auto mode.** Some keep their
+  schedule in a preset instead, and were refused with "no auto mode". The schedule preset
+  is now chosen there, or "none", which ends a manual temperature.
+
+- **No late "One second." after a light has changed.** With a slow model the wait line
+  could be heard only after the lamp had already dimmed. A device command, or a turn that
+  has already changed a device, no longer gets it; look-ups still do.
+
+### Changed
+
+- **Faster turns after a long conversation.** The summary of a long conversation was
+  written in the background but held the conversation, so the next turn waited for it
+  (7 s on a slow model). Any new turn now stops a summary still being written; it is
+  written again after that turn, and turns added meanwhile are kept. The checks that run
+  the model a second time (a forced web search, a state or name look-up, a command for
+  later) now send the same tool list as the turn, so the model's prompt cache still holds
+  instead of reading the whole conversation in again (11,700 tokens, 7.9 s); a device
+  action called in such a step is refused in code instead.
+
+- **Saved facts name the person.** In a home of two or more, "the user likes pop" did not
+  say whose fact it was. A fact saved for a recognised speaker (or the signed-in person)
+  now says their first name: "the user" becomes the name in any language, and in English
+  "I like tea" becomes "Anna likes tea", "my" becomes "Anna's". Facts saved earlier are
+  left as they are; they can be edited on the sidebar page.
+
 ## v1.6.0
 
 ### Heads-up when updating

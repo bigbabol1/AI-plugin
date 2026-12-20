@@ -97,6 +97,9 @@ keywords:
   narration:     ["je vérifie", "je cherche", "je regarde", "je consulte", "je recherche", "je vais vérifier", "je vais chercher", "je vais regarder"]
 
 patterns:
+  # Asking to learn the speaker's voice, optionally with their name: voice enrollment starts in code.
+  voice_enroll_request:
+    - '^(?:(?:s''il\s+te\s+plaît|s’il\s+te\s+plaît|stp)[,\s]+)?(?:peux-tu\s+|tu\s+peux\s+)?(?:apprends|apprendre|apprenez|mémorise|reconnais)\s+ma\s+voix(?:\s+s''il\s+te\s+plaît)?(?:[,.!]?\s*(?:je\s+suis|c''est|c’est)\s+(?P<name>[\wàâçéèêëîïôûùüÿ''-]+))?\s*[.!?]*$'
   # A diary note about the weather: never kept, whatever the writer does.
   diary_weather:
     - '\b(?:météo\w*|prévisions?)\b'
@@ -234,6 +237,9 @@ patterns:
   # A calendar entry that repeats every year unless asked otherwise. A party is one day.
   yearly_event:
     - '(?<!fête\sd\x27)(?<!fete\sd\x27)\banniversaire\b'
+  # The speaker asks about their own: "my calendar", "do I have anything".
+  first_person:
+    - '\b(?:je|mon|ma|mes|moi|j[''’]\w+)(?!\w)'
   # "When I say ...": a routine by phrase, which cannot be saved yet.
   phrase_routine:
     - '^(?:quand|si)\s+(?:je\s+dis|on\s+dit)\b'

@@ -104,6 +104,9 @@ keywords:
   narration:     ["ik controleer", "ik kijk even", "ik ga kijken", "ik ga controleren", "even kijken", "ik zoek"]
 
 patterns:
+  # Asking to learn the speaker's voice, optionally with their name: voice enrollment starts in code.
+  voice_enroll_request:
+    - '^(?:(?:alsjeblieft|graag)[,\s]+)?(?:kun\s+je\s+|wil\s+je\s+)?(?:leer|leren|herken|onthoud)\s+mijn\s+stem(?:\s+(?:kennen|herkennen))?(?:\s+alsjeblieft)?(?:[,.!]?\s*(?:ik\s+ben|dit\s+is)\s+(?P<name>[\w''-]+))?\s*[.!?]*$'
   # A diary note about the weather: never kept, whatever the writer does.
   diary_weather:
     - '\b(?:weerbericht\w*|weersverwachting\w*|weersvoorspelling\w*|weerverwachting\w*|het\s+weer)\b'
@@ -246,6 +249,9 @@ patterns:
   # A calendar entry that repeats every year unless asked otherwise. A party is one day.
   yearly_event:
     - '\bverjaardag\b'
+  # The speaker asks about their own: "my calendar", "do I have anything".
+  first_person:
+    - '\b(?:ik|mijn|mij)\b'
   # "When I say ...": a routine by phrase, which cannot be saved yet.
   phrase_routine:
     - '^(?:als|wanneer)\s+(?:ik|we)\s+.*\bzeg(?:gen)?\b'

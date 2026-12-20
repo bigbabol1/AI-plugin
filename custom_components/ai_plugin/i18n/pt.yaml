@@ -97,6 +97,9 @@ keywords:
   narration:     ["estou a verificar", "estou a procurar", "estou a olhar", "vou verificar", "vou procurar"]
 
 patterns:
+  # Asking to learn the speaker's voice, optionally with their name: voice enrollment starts in code.
+  voice_enroll_request:
+    - '^(?:por\s+favor[,\s]+)?(?:podes\s+|pode\s+)?(?:aprende|aprender|aprenda|memoriza|reconhece)\s+(?:a\s+)?minha\s+voz(?:\s+por\s+favor)?(?:[,.!]?\s*(?:sou|eu\s+sou)\s+(?P<name>[\wáàâãéêíóôõúç''-]+))?\s*[.!?]*$'
   # A diary note about the weather: never kept, whatever the writer does.
   diary_weather:
     - '\b(?:previsão\s+do\s+tempo|meteorol\w+)'
@@ -227,6 +230,9 @@ patterns:
   # A calendar entry that repeats every year unless asked otherwise. A party is one day.
   yearly_event:
     - '(?<!festa\sde\s)\baniversário\b'
+  # The speaker asks about their own: "my calendar", "do I have anything".
+  first_person:
+    - '\b(?:eu|meus?|minhas?|tenho)\b'
   # "When I say ...": a routine by phrase, which cannot be saved yet.
   phrase_routine:
     - '^(?:quando|se)\s+(?:eu\s+)?disser\b'

@@ -1,9 +1,9 @@
 """Voice recognition screens of the options flow.
 
-  Menu ─ voice_id            Settings / Enroll a voice / Delete a voice
+  Menu ─ voice_id            Settings / Enroll a voice / Delete voice samples
   Step ─ voice_id_settings   on/off, voice-started enrollment, thresholds
   Step ─ voice_id_enroll     person + satellite → the satellite starts asking
-  Step ─ voice_id_delete     remove one person's fingerprints
+  Step ─ voice_id_delete     remove a person's fingerprints, all or one satellite's
 
 Enrolling and deleting end the flow with an abort message instead of
 saving: saving options reloads the entry, which would end the enrollment
@@ -51,6 +51,29 @@ def mic_group_rooms(hass, mgr) -> dict[str, str]:
     for device_id, (_eid, name) in satellites(hass).items():
         rooms.setdefault(mgr.mic_group(device_id), []).append(name)
     return {g: " / ".join(sorted(n)) for g, n in rooms.items()}
+
+
+def device_names(hass, device_ids) -> dict[str, str]:
+    """device_id → a name for the satellite that recorded a sample.
+
+    Samples outlive their satellite: one removed from Home Assistant falls
+    back to the device registry, then to a plain description.
+    """
+    sats = satellites(hass)
+    out: dict[str, str] = {}
+    for device_id in device_ids:
+        name = sats[device_id][1] if device_id in sats else None
+        if name is None and device_id:
+            try:
+                from homeassistant.helpers import device_registry as dr  # noqa: PLC0415
+
+                dev = dr.async_get(hass).async_get(device_id)
+            except Exception:  # noqa: BLE001
+                dev = None
+            if dev is not None:
+                name = dev.name_by_user or dev.name
+        out[device_id] = str(name or "a removed satellite")
+    return out
 
 
 def voice_id_settings_schema(opts: dict[str, Any]) -> vol.Schema:
@@ -208,22 +231,50 @@ class VoiceIDStepsMixin:
         return self.async_show_form(step_id="voice_id_enroll", data_schema=schema)
 
     async def async_step_voice_id_delete(self, user_input: dict[str, Any] | None = None):
+        """Delete a whole voice, or only what one satellite recorded.
+
+        Each choice is a person id, or "person id|device id" for one
+        satellite's samples. A satellite in a new case or room sounds
+        different, and its old samples can go without touching the others.
+        """
         mgr = self._voice_manager()
-        enrolled = list(mgr.profile_summary()) if mgr else []
-        if not enrolled:
+        stored = mgr.device_summary() if mgr else {}
+        if not stored:
             return self.async_abort(reason="voice_id_nothing_enrolled")
-        if user_input is not None:
-            await mgr.async_delete_profile(user_input["person"])
+        picked = (user_input or {}).get("voices") or []
+        if picked:
+            whole = {v for v in picked if "|" not in v}
+            for value in picked:
+                person_id, sep, device_id = value.partition("|")
+                if sep and person_id in whole:
+                    continue
+                await mgr.async_delete_samples(person_id, device_id if sep else None)
             return self.async_abort(reason="voice_id_deleted")
         persons = mgr.persons()
+        names = device_names(self.hass, {d for counts in stored.values() for d in counts})
+
+        def _who(pid: str) -> str:
+            return str((persons.get(pid) or {}).get("name") or pid)
+
+        options = []
+        for pid, counts in sorted(stored.items(), key=lambda kv: _who(kv[0])):
+            total = sum(counts.values())
+            if len(counts) == 1:
+                where = names[next(iter(counts))]
+                options.append({"value": pid, "label": f"{_who(pid)}: all {total} samples ({where})"})
+                continue
+            options.append({"value": pid, "label": f"{_who(pid)}: all {total} samples"})
+            for did, n in sorted(counts.items(), key=lambda kv: names[kv[0]]):
+                options.append(
+                    {"value": f"{pid}|{did}", "label": f"{_who(pid)}: only {names[did]} ({n} samples)"}
+                )
         schema = vol.Schema(
             {
-                vol.Required("person"): selector.SelectSelector(
+                vol.Required("voices"): selector.SelectSelector(
                     selector.SelectSelectorConfig(
-                        options=[
-                            {"value": pid, "label": str((persons.get(pid) or {}).get("name") or pid)}
-                            for pid in enrolled
-                        ]
+                        options=options,
+                        multiple=True,
+                        mode=selector.SelectSelectorMode.LIST,
                     )
                 )
             }
