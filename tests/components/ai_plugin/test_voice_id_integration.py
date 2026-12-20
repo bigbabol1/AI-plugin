@@ -4,12 +4,14 @@ pass-through, pipeline switching."""
 from __future__ import annotations
 
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
 
+from custom_components.ai_plugin.orchestrator import core
 from custom_components.ai_plugin.providers import ChatResponse
 from custom_components.ai_plugin.voice_id import Identity, VoiceIDManager
 from custom_components.ai_plugin.voice_id import enrollment as ve
@@ -1047,7 +1049,9 @@ def test_a_longer_answer_goes_to_the_model() -> None:
 def test_the_question_expires() -> None:
     mgr = _manager([ANNA, BEN])
     orch = _voice_orch(mgr)
-    orch._enroll_ask = {"sat1": (0.0, False)}
+    # Relative to now: the clock counts from boot, so 0.0 is recent on a new CI runner.
+    long_ago = time.monotonic() - core._ENROLL_ASK_SECONDS - 1
+    orch._enroll_ask = {"sat1": (long_ago, False)}
     assert orch._enroll_name_answer("Anna", "sat1", "en") is None
 
 
