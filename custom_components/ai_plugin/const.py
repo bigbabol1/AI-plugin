@@ -261,6 +261,14 @@ DEFAULT_BASE_URL = "http://localhost:11434/v1"
 DEFAULT_CONTEXT_WINDOW = 16384
 DEFAULT_MAX_RESULTS = 5
 DEFAULT_MAX_TOOL_ITERATIONS = 10
+# Highest tool call limit the settings form offers.
+MAX_TOOL_ITERATIONS_MAX = 25
+# What is said at the tool call limit, in place of the translated question.
+# Empty = the translated one. It should end in a question mark: a reply that
+# does not is not taken as a question, so "Let the AI decide" leaves the
+# microphone closed after it.
+CONF_TOOL_LIMIT_TEXT = "tool_limit_text"
+DEFAULT_TOOL_LIMIT_TEXT = ""
 DEFAULT_RESPONSE_TIMEOUT = 30
 # DuckDuckGo is the only backend that works with zero configuration. Brave
 # (the pre-0.9.26 default) silently returned "API key not configured" on

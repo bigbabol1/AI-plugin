@@ -43,7 +43,8 @@ templates:
   sweep_room_on: "Pronto, tudo ligado em {area}."
   sweep_room_off: "Pronto, tudo desligado em {area}."
   action_done: "Feito."
-  note_tool_limit:   "Atingi o limite de chamadas de ferramentas antes de terminar. Detalhes anteriores podem ter sido cortados da conversa, por isso não garanto retomar exatamente de onde parei. Devo continuar?"
+  note_tool_limit:   "Ainda não terminei. Quer que eu continue tentando?"
+  note_tool_limit_incomplete: "Ainda não terminei."
   tool_wait:         "Um momento."
 
   time_is:           "São {time}."

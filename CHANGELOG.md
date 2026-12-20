@@ -9,17 +9,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Changed
 
 - **At the tool call limit the assistant now asks whether to continue.** The partial answer is
-  kept and followed by "Should I continue?", plus a note that earlier details may have been
-  trimmed from the conversation and that picking up exactly where it stopped is not guaranteed.
-  A later "yes" is handled as any other message, from the normal conversation history.
+  kept and followed by "I haven't finished yet. Would you like me to keep trying?" (English; the
+  other six languages have their own short wording). A later "yes" is handled as any other message
+  from the normal conversation history, so picking up exactly where it stopped is not guaranteed.
   Once the limit is hit, no further tool runs that turn (the retries for a missed action, list
   write, state query or web search are skipped), and the question is always the last thing said,
-  also on a satellite after an action ran.
-  The question now closes the reply in all seven languages. A turn cut short does not cancel the
+  also on a satellite after an action ran. Because it ends in a question, a satellite set to
+  *Let the AI decide* reopens the microphone for the answer.
+  A turn cut short does not cancel the
   old reminder or alarm that its new one may replace (the new job could be one of several a
   runaway loop made, and a cancelled reminder is gone for good): the old one stays scheduled, and
   the reply says both may go off and that it can cancel the old one on request. Nothing is
   re-created, so no duplicate is added.
+- **The tool call limit can be raised to 25** (it was 10). The default stays 10; a higher limit
+  can make responses slower.
+
+### Added
+
+- **Tool call limit question** (Advanced option `tool_limit_text`): set your own wording for the
+  question asked when the tool call limit is reached. Empty keeps the translated one, in the
+  pipeline's language; custom text applies to all languages. End it with a question mark so the
+  microphone reopens under *Let the AI decide*.
 
 ## v1.6.2
 

@@ -299,10 +299,7 @@ async def test_tool_loop_max_iterations_appends_note() -> None:
     orch._max_tool_iterations = 2
     reply = await orch.async_process("Loop forever", "c", "en")
 
-    assert "tool call limit" in reply.lower()
-    assert "Should I continue?" in reply
-    assert "trimmed" in reply
-    assert "can't guarantee" in reply
+    assert reply.endswith("I haven't finished yet. Would you like me to keep trying?")
 
 
 async def test_tool_limit_keeps_the_partial_answer_and_adds_no_continuation_state() -> None:
@@ -412,6 +409,26 @@ async def test_tool_limit_in_the_first_loop_runs_no_retry_and_asks(
     assert _asks_to_continue(reply)
 
 
+async def test_tool_limit_question_uses_the_own_wording_from_the_options() -> None:
+    """A wording set in the options replaces the translated question, in every
+    language; blank or unusable values keep the translated one."""
+    for options, expected in (
+        ({"tool_limit_text": "  Not done,   try again? "}, "Not done, try again?"),
+        ({"tool_limit_text": "   "}, "I haven't finished yet. Would you like me to keep trying?"),
+        ({"tool_limit_text": 5}, "I haven't finished yet. Would you like me to keep trying?"),
+    ):
+        orch, _ = _limit_script_orch(lambda messages: ("loop_tool",), ("loop_tool",))
+        orch._entry = _make_mock_entry(options)
+        reply = await orch.async_process("Loop forever", "c", "en")
+        assert reply.endswith(expected), (options, reply)
+        assert reply.startswith("Partial.")
+
+    orch, _ = _limit_script_orch(lambda messages: ("loop_tool",), ("loop_tool",))
+    orch._entry = _make_mock_entry({"tool_limit_text": "Nicht fertig, weiter?"})
+    reply = await orch.async_process("Loop forever", "c", "de")
+    assert reply.endswith("Nicht fertig, weiter?")
+
+
 async def test_tool_limit_of_zero_runs_no_forced_search_and_asks() -> None:
     """With no tool call allowed at all, the web search that 5d would force
     (it needs a turn with no tool call) is a tool run after the limit."""
@@ -450,7 +467,7 @@ async def test_tool_limit_question_reaches_a_streaming_voice_pipeline() -> None:
     assert _asks_to_continue(reply)
     spoken = " ".join("".join(got).split())
     assert spoken.endswith(" ".join(reply.split()[-10:]))
-    assert "Should I continue?" in spoken
+    assert "Would you like me to keep trying?" in spoken
 
 
 def _orch_with_a_reminder_to_replace(*, hit_limit: bool):
@@ -512,7 +529,7 @@ async def test_tool_limit_does_not_cancel_the_reminder_it_may_replace() -> None:
     scheduler.async_cancel.assert_not_awaited()
     assert L.template("schedule_old_kept", "en") in reply
     assert _asks_to_continue(reply)
-    assert reply.index(L.template("schedule_old_kept", "en")) < reply.index("Should I continue?")
+    assert reply.index(L.template("schedule_old_kept", "en")) < reply.index("I haven't finished yet.")
     assert "schedule_old_kept" in orch.last_turn["safeguards"]
     assert _asks_to_continue(orch._context_mgr.get_history("c")[-1]["content"])
 
@@ -1647,3 +1664,39 @@ async def test_a_new_turn_stops_a_summary_being_written() -> None:
     reply = await _aio.wait_for(orch.async_process("Hello", "conv-a", "en"), 5)
     assert reply == "Hi there."
     assert stopped == [True]
+
+async def test_limit_does_not_track_reply_questions_or_broadcast() -> None:
+    from custom_components.ai_plugin.providers import ChatResponse, ToolCall
+
+    orch, _ = _limit_script_orch(lambda m: ("loop_tool",), ("loop_tool",))
+    orch._provider.async_chat = AsyncMock(return_value=ChatResponse(
+        content="I will broadcast your message.",
+        tool_calls=[ToolCall(id="x", name="loop_tool", arguments={})],
+    ))
+    orch._is_voice_device = lambda device_id: False
+    orch._note_message_question = MagicMock()
+    orch._note_device_question = MagicMock()
+    await orch.async_process("Please broadcast something for me", "c", "en", device_id="bedroom")
+    assert not orch.__dict__.get("_broadcast_asked")
+    orch._note_message_question.assert_not_called()
+    orch._note_device_question.assert_not_called()
+
+
+async def test_limit_warns_about_ambiguous_reminder_correction() -> None:
+    from custom_components.ai_plugin.i18n import L
+
+    orch, scheduler = _orch_with_a_reminder_to_replace(hit_limit=True)
+    reply = await orch.async_process("Make it 15:30", "c", "en")
+    scheduler.async_cancel.assert_not_awaited()
+    assert L.template("schedule_old_kept", "en") in reply
+
+
+async def test_scheduled_limit_reports_incomplete_without_question() -> None:
+    from datetime import UTC, datetime
+    from custom_components.ai_plugin.scheduler import Job
+
+    orch, _ = _limit_script_orch(lambda m: ("loop_tool",), ("loop_tool",))
+    job = Job(id="job", kind="command", due=datetime.now(UTC), text="Investigate the kitchen")
+    reply = await orch._run_scheduled_command(job)
+    assert "I haven't finished yet." in reply
+    assert "?" not in reply

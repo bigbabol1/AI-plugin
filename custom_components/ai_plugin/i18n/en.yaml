@@ -43,7 +43,8 @@ templates:
   sweep_room_on: "OK, the {label} in {area} are on."
   sweep_room_off: "OK, the {label} in {area} are off."
   action_done: "Done."
-  note_tool_limit:   "I reached my tool call limit before finishing. Earlier details may have been trimmed from the conversation, so I can't guarantee I can pick up exactly where I stopped. Should I continue?"
+  note_tool_limit:   "I haven't finished yet. Would you like me to keep trying?"
+  note_tool_limit_incomplete: "I haven't finished yet."
   tool_wait:         "One second."
 
   time_is:           "It is {time}."

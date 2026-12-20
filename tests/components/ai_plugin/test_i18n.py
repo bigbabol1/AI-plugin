@@ -210,6 +210,15 @@ def test_error_templates_present_and_localized() -> None:
         assert L.template(key, "xx") == L.template(key, "en")
 
 
+def test_english_tool_limit_question_wording() -> None:
+    from custom_components.ai_plugin.i18n import L
+
+    # Ordinary apostrophe, like the rest of the English strings.
+    assert L.template("note_tool_limit", "en") == (
+        "I haven't finished yet. Would you like me to keep trying?"
+    )
+
+
 @pytest.mark.parametrize("lang", ["de", "en", "es", "fr", "nl", "pl", "pt"])
 def test_tool_limit_text_ends_with_the_question(lang: str) -> None:
     """The question is the last thing said, in every language: a caveat after
@@ -218,6 +227,9 @@ def test_tool_limit_text_ends_with_the_question(lang: str) -> None:
 
     text = L.template("note_tool_limit", lang)
     assert text.endswith("?")
-    # One question, and the caveat about trimmed history comes before it.
+    # All supported languages have a short, localized question.
     assert text.count("?") == 1
+    assert len(text) <= 80
     assert text.rstrip("?").count(".") >= 1
+    if lang != "en":
+        assert text != L.template("note_tool_limit", "en")

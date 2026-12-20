@@ -43,7 +43,8 @@ templates:
   sweep_room_on: "C'est fait, tout est allumé dans {area}."
   sweep_room_off: "C'est fait, tout est éteint dans {area}."
   action_done: "C'est fait."
-  note_tool_limit:   "J'ai atteint la limite d'appels d'outils avant d'avoir fini. Des détails antérieurs ont pu être supprimés de la conversation, je ne peux donc pas garantir de reprendre exactement là où je me suis arrêté. Dois-je continuer ?"
+  note_tool_limit:   "Je n'ai pas encore terminé. Voulez-vous que je continue d'essayer ?"
+  note_tool_limit_incomplete: "Je n'ai pas encore terminé."
   tool_wait:         "Un instant."
 
   time_is:           "Il est {time}."

@@ -496,7 +496,8 @@ def _same_scheduled_thing(old, new) -> bool:
 
 
 def replaced_jobs(
-    scheduler: Scheduler, jobs_before: set[str], message: str, reply: str, lang: str
+    scheduler: Scheduler, jobs_before: set[str], message: str, reply: str, lang: str,
+    *, conservative: bool = False,
 ) -> list:
     """What this turn's new jobs replace, without touching it.
 
@@ -507,7 +508,7 @@ def replaced_jobs(
     message = (message or "").strip().lower()
     if any(rx.search(message) for rx in L.pattern_list("schedule_keep_both", lang)):
         return []
-    if not (
+    if not conservative and not (
         any(rx.search(message) for rx in L.pattern_list("schedule_correction", lang))
         or _matches_any_language("schedule_changed_claim", reply)
     ):

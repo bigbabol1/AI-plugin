@@ -50,7 +50,8 @@ templates:
   sweep_room_on: "OK, de {label} in {area} zijn aan."
   sweep_room_off: "OK, de {label} in {area} zijn uit."
   action_done: "Klaar."
-  note_tool_limit:   "Ik heb de limiet voor tool-aanroepen bereikt voordat ik klaar was. Eerdere details kunnen uit het gesprek zijn ingekort, dus ik kan niet garanderen dat ik precies verder kan waar ik stopte. Zal ik doorgaan?"
+  note_tool_limit:   "Ik ben nog niet klaar. Zal ik het blijven proberen?"
+  note_tool_limit_incomplete: "Ik ben nog niet klaar."
   tool_wait:         "Een momentje."
 
   time_is:           "Het is {time}."

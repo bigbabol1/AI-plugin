@@ -74,7 +74,7 @@ from ..const import (
     tools_off,
 )
 from ..tools.lists import CREATE_LIST_SCHEMA, CREATE_LIST_TOOL, async_create_list
-from ..option_values import wait_line_delay, wait_line_text
+from ..option_values import tool_limit_text, wait_line_delay, wait_line_text
 from ..context_manager import ContextManager
 from ..diary import BLOCK_MARKER as DIARY_MARKER, format_block as format_diary_block
 from ..diary.writer import (
@@ -1776,7 +1776,8 @@ class Orchestrator(
                     # stays, and the user is told that both can go off.
                     try:
                         kept = replaced_jobs(
-                            self._scheduler, jobs_before, message, stored_reply, lang
+                            self._scheduler, jobs_before, message, stored_reply, lang,
+                            conservative=True,
                         )
                     except Exception:  # noqa: BLE001 — the reply must still go out
                         _LOGGER.exception("AI Plugin: could not look for replaced jobs")
@@ -1811,7 +1812,9 @@ class Orchestrator(
                 # actions that ran before the limit (the lights came on, but
                 # the user still has to be asked), and it is the last thing
                 # said, after any check above has rewritten what came before.
-                question = L.template("note_tool_limit", lang)
+                question = self._tool_limit_question(lang)
+                if _IN_SCHEDULED_RUN.get():
+                    question = L.template("note_tool_limit_incomplete", lang)
                 stored_reply = f"{stored_reply.strip()} {question}".strip()
                 reply = history_reply = stored_reply
             # Only a satellite stays silent: the voice-mode option shortens
@@ -1904,7 +1907,8 @@ class Orchestrator(
         # "Broadcast something for me." comes in many wordings, and the model
         # asks what to say to them all. The answer then needs the same handling.
         if (
-            self._feature_on(CONF_TOOL_BROADCAST)
+            not limit_hit
+            and self._feature_on(CONF_TOOL_BROADCAST)
             and asks_what_to_broadcast(message, stored_reply, lang)
             and not _any_tool_call(tool_msgs, BROADCAST_TOOL_NAME)
         ):
@@ -1912,8 +1916,9 @@ class Orchestrator(
                 device_id or conversation_id
             ] = time.monotonic()
 
-        self._note_message_question(stored_reply, tool_msgs, conversation_id, device_id, lang)
-        self._note_device_question(message, tool_msgs, conversation_id, device_id)
+        if not limit_hit:
+            self._note_message_question(stored_reply, tool_msgs, conversation_id, device_id, lang)
+            self._note_device_question(message, tool_msgs, conversation_id, device_id)
 
         return stored_reply
 
@@ -2030,6 +2035,13 @@ class Orchestrator(
                     await asyncio.shield(wait.task)
                 except Exception:  # noqa: BLE001 — never fail the turn over it
                     pass
+
+    def _tool_limit_question(self, lang: str) -> str:
+        """The question asked at the tool call limit: the user's own
+        wording from the options, else the translated one."""
+        options = getattr(getattr(self, "_entry", None), "options", None)
+        own = tool_limit_text(options) if isinstance(options, Mapping) else None
+        return own or L.template("note_tool_limit", lang)
 
     def _wait_line_settings(self) -> tuple[float, str | None]:
         """(delay in seconds, own wording or None) from the options."""

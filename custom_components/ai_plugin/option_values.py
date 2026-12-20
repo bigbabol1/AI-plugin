@@ -11,6 +11,7 @@ from .const import (
     CONF_MAX_TOKENS,
     CONF_TEMPERATURE,
     CONF_TIMER_PHONE_SPEAKER,
+    CONF_TOOL_LIMIT_TEXT,
     CONF_TOP_P,
     CONF_VOICE_PROMPT_REFRESH_ENABLED,
     CONF_VOICE_PROMPT_REFRESH_SECONDS,
@@ -32,6 +33,7 @@ CLEARABLE_ADVANCED_OPTIONS = (
     CONF_MAX_TOKENS,
     CONF_TEMPERATURE,
     CONF_TIMER_PHONE_SPEAKER,
+    CONF_TOOL_LIMIT_TEXT,
     CONF_TOP_P,
     CONF_WAIT_LINE_TEXT,
 )
@@ -82,6 +84,14 @@ def wait_line_delay(options: Any) -> float:
 def wait_line_text(options: Any) -> str | None:
     """The user's own wait line, or None for the translated one."""
     raw = options.get(CONF_WAIT_LINE_TEXT)
+    if not isinstance(raw, str):
+        return None
+    return " ".join(raw.split()) or None
+
+
+def tool_limit_text(options: Any) -> str | None:
+    """The user's own question at the tool call limit, or None for the translated one."""
+    raw = options.get(CONF_TOOL_LIMIT_TEXT)
     if not isinstance(raw, str):
         return None
     return " ".join(raw.split()) or None

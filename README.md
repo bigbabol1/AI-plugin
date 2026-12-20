@@ -419,7 +419,8 @@ On a 7–12B model, latency is won or lost in three places:
 | Listen for a follow-up | Always | Always / Let the AI decide / Never (see [Follow-up listening](#follow-up-listening)) |
 | Quiet gap before listening again | `0` s | Above 0, the plugin reopens the microphone itself once the room is quiet |
 | Enable thinking | off | Lets reasoning models emit chain-of-thought (slower; disables streaming) |
-| Max tool iterations | `10` | Cap on LLM↔tool round trips per turn |
+| Max tool iterations | `10` | Cap on LLM↔tool round trips per turn (1–25); a higher limit can make responses slower |
+| Tool call limit question | empty | What is said after the partial answer when the cap is hit. Empty uses a translated question; custom text applies to all languages. End it with `?` so *Let the AI decide* reopens the microphone |
 | Timeout | `30` s | Per LLM call. MCP tools have their own 15 s cap. |
 | Temperature / top_p / Max tokens | unset | Sampling. 1.0 / 0.4 / 512 recommended for gemma-4-12B. |
 | Ollama keep-alive | unset | Keeps the model in VRAM between requests |
