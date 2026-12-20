@@ -495,15 +495,14 @@ def _same_scheduled_thing(old, new) -> bool:
     return a == b or bool(a and b and (a in b or b in a))
 
 
-async def async_drop_replaced(
+def replaced_jobs(
     scheduler: Scheduler, jobs_before: set[str], message: str, reply: str, lang: str
 ) -> list:
-    """Cancel what this turn's new jobs replace, and return it.
+    """What this turn's new jobs replace, without touching it.
 
     There is no tool to move a reminder, and the model does not cancel the old
     one first: "My bad, it's at 4:30" got "I've updated the reminders" with both
-    the old and the new ones left to ring (2026-11-05). In code, so that the
-    tool descriptions the voice model is tuned on stay as they are.
+    the old and the new ones left to ring (2026-11-05).
     """
     message = (message or "").strip().lower()
     if any(rx.search(message) for rx in L.pattern_list("schedule_keep_both", lang)):
@@ -515,10 +514,21 @@ async def async_drop_replaced(
         return []
     jobs = scheduler.jobs()
     new = [j for j in jobs if j.id not in jobs_before]
-    replaced = [
+    return [
         j for j in jobs
         if j.id in jobs_before and any(_same_scheduled_thing(j, n) for n in new)
     ]
+
+
+async def async_drop_replaced(
+    scheduler: Scheduler, jobs_before: set[str], message: str, reply: str, lang: str
+) -> list:
+    """Cancel what this turn's new jobs replace, and return it.
+
+    In code, so that the tool descriptions the voice model is tuned on stay as
+    they are.
+    """
+    replaced = replaced_jobs(scheduler, jobs_before, message, reply, lang)
     if replaced:
         await scheduler.async_cancel(replaced)
     return replaced

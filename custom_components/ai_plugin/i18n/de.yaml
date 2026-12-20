@@ -43,7 +43,7 @@ templates:
   sweep_room_on: "OK, die {label} in {area} sind an."
   sweep_room_off: "OK, die {label} in {area} sind aus."
   action_done: "Erledigt."
-  note_tool_limit:   "[Hinweis: Werkzeuglimit erreicht — die Antwort ist möglicherweise unvollständig.]"
+  note_tool_limit:   "Ich habe das Limit für Werkzeugaufrufe erreicht, bevor ich fertig war. Frühere Details wurden möglicherweise aus dem Gespräch gekürzt, daher kann ich nicht garantieren, genau dort weiterzumachen, wo ich aufgehört habe. Soll ich weitermachen?"
   tool_wait:         "Einen Moment."
 
   time_is:           "Es ist {time} Uhr."
@@ -82,6 +82,7 @@ templates:
   schedule_not_changed: "Ich habe nichts geändert. Sag mir die neue Zeit, dann stelle ich sie ein."
   schedule_switched_off: "Wecker und Erinnerungen kann ich hier nicht stellen, es wurde also nichts gestellt."
   schedule_not_set: "Das konnte ich nicht einstellen, es gibt also keine Erinnerung."
+  schedule_old_kept: "Eine frühere Erinnerung oder ein früherer Wecker, den dieser ersetzen könnte, ist noch eingestellt, es könnten also beide klingeln. Sag Bescheid, dann lösche ich den alten."
   list_not_added: "Das konnte ich nicht auf die Liste setzen, es wurde also nichts hinzugefügt."
   list_added: "Ich habe sie auf die Liste {label} gesetzt."
   music_moved: "Die Musik läuft jetzt in {label}."

@@ -11,6 +11,7 @@ from .tools import (
     claims_schedule_changed,
     claims_schedule_set,
     names_later_time,
+    replaced_jobs,
 )
 
 __all__ = [
@@ -25,4 +26,5 @@ __all__ = [
     "claims_schedule_changed",
     "claims_schedule_set",
     "names_later_time",
+    "replaced_jobs",
 ]

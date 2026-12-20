@@ -208,3 +208,16 @@ def test_error_templates_present_and_localized() -> None:
     for key in ("err_no_answer", "err_process", "note_tool_limit"):
         # Unknown language must fall back to English, never raise.
         assert L.template(key, "xx") == L.template(key, "en")
+
+
+@pytest.mark.parametrize("lang", ["de", "en", "es", "fr", "nl", "pl", "pt"])
+def test_tool_limit_text_ends_with_the_question(lang: str) -> None:
+    """The question is the last thing said, in every language: a caveat after
+    it would be what the user answers."""
+    from custom_components.ai_plugin.i18n import L
+
+    text = L.template("note_tool_limit", lang)
+    assert text.endswith("?")
+    # One question, and the caveat about trimmed history comes before it.
+    assert text.count("?") == 1
+    assert text.rstrip("?").count(".") >= 1

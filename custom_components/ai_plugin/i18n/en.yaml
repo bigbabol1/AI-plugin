@@ -43,7 +43,7 @@ templates:
   sweep_room_on: "OK, the {label} in {area} are on."
   sweep_room_off: "OK, the {label} in {area} are off."
   action_done: "Done."
-  note_tool_limit:   "[Note: reached tool call limit — response may be incomplete.]"
+  note_tool_limit:   "I reached my tool call limit before finishing. Earlier details may have been trimmed from the conversation, so I can't guarantee I can pick up exactly where I stopped. Should I continue?"
   tool_wait:         "One second."
 
   time_is:           "It is {time}."
@@ -82,6 +82,7 @@ templates:
   schedule_not_changed: "I haven't changed anything. Tell me the new time and I'll set it."
   schedule_switched_off: "I can't set alarms or reminders here, so nothing was set."
   schedule_not_set: "I couldn't set that, so there is no reminder."
+  schedule_old_kept: "An earlier reminder or alarm that this one may replace is still scheduled, so both could go off. Tell me and I'll cancel the old one."
   list_not_added: "I couldn't put that on the list, so nothing was added."
   list_added: "I've put them on the {label} list."
   music_moved: "Moved the music to {label}."

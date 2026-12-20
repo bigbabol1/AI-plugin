@@ -50,7 +50,7 @@ templates:
   sweep_room_on: "OK, de {label} in {area} zijn aan."
   sweep_room_off: "OK, de {label} in {area} zijn uit."
   action_done: "Klaar."
-  note_tool_limit:   "[Let op: limiet voor tool-aanroepen bereikt — het antwoord kan onvolledig zijn.]"
+  note_tool_limit:   "Ik heb de limiet voor tool-aanroepen bereikt voordat ik klaar was. Eerdere details kunnen uit het gesprek zijn ingekort, dus ik kan niet garanderen dat ik precies verder kan waar ik stopte. Zal ik doorgaan?"
   tool_wait:         "Een momentje."
 
   time_is:           "Het is {time}."
@@ -89,6 +89,7 @@ templates:
   schedule_not_changed: "Ik heb niets gewijzigd. Zeg de nieuwe tijd en ik stel hem in."
   schedule_switched_off: "Wekkers en herinneringen kan ik hier niet instellen, er is dus niets ingesteld."
   schedule_not_set: "Dat kon ik niet instellen, er is dus geen herinnering."
+  schedule_old_kept: "Een eerdere herinnering of wekker die deze mogelijk vervangt staat nog ingesteld, dus beide kunnen afgaan. Zeg het maar en ik annuleer de oude."
   list_not_added: "Dat kon ik niet op de lijst zetten, er is dus niets toegevoegd."
   list_added: "Ik heb ze op de lijst {label} gezet."
   music_moved: "De muziek speelt nu in {label}."

@@ -43,7 +43,7 @@ templates:
   sweep_room_on: "Listo, todo encendido en {area}."
   sweep_room_off: "Listo, todo apagado en {area}."
   action_done: "Hecho."
-  note_tool_limit:   "[Nota: se alcanzó el límite de herramientas — la respuesta puede estar incompleta.]"
+  note_tool_limit:   "Llegué al límite de llamadas a herramientas antes de terminar. Es posible que se hayan recortado detalles anteriores de la conversación, así que no puedo garantizar retomarlo exactamente donde lo dejé. ¿Sigo?"
   tool_wait:         "Un momento."
 
   time_is:           "Son las {time}."
@@ -82,6 +82,7 @@ templates:
   schedule_not_changed: "No he cambiado nada. Dime la nueva hora y la pongo."
   schedule_switched_off: "Aquí no puedo poner alarmas ni recordatorios, así que no se ha puesto nada."
   schedule_not_set: "No he podido ponerlo, así que no hay ningún recordatorio."
+  schedule_old_kept: "Sigue programado un recordatorio o alarma anterior que este podría sustituir, así que podrían sonar los dos. Dímelo y cancelo el antiguo."
   list_not_added: "No he podido ponerlo en la lista, así que no se ha añadido nada."
   list_added: "Los he puesto en la lista {label}."
   music_moved: "La música suena ahora en {label}."

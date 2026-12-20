@@ -300,6 +300,319 @@ async def test_tool_loop_max_iterations_appends_note() -> None:
     reply = await orch.async_process("Loop forever", "c", "en")
 
     assert "tool call limit" in reply.lower()
+    assert "Should I continue?" in reply
+    assert "trimmed" in reply
+    assert "can't guarantee" in reply
+
+
+async def test_tool_limit_keeps_the_partial_answer_and_adds_no_continuation_state() -> None:
+    """The question is only text: the reply keeps what the model wrote, and the
+    turn leaves nothing behind for a later "yes" except the normal history."""
+    from custom_components.ai_plugin.providers import ChatResponse, ToolCall
+
+    async def always_tool_call(*args, **kwargs):
+        return ChatResponse(
+            content="Checked the kitchen so far.",
+            tool_calls=[ToolCall(id="x", name="loop_tool", arguments={})],
+        )
+
+    mock_provider = MagicMock()
+    mock_provider.async_chat = always_tool_call
+    mock_mcp = MagicMock()
+    mock_mcp.get_tool_schemas = MagicMock(
+        return_value=[{"type": "function", "function": {"name": "loop_tool"}}]
+    )
+    mock_mcp.call_tool = AsyncMock(return_value="result")
+    orch = _make_orch_with_mcp(mock_mcp, mock_provider)
+    orch._max_tool_iterations = 2
+    reply = await orch.async_process("Loop forever", "c", "en")
+
+    assert reply.startswith("Checked the kitchen so far.")
+    assert not [n for n in vars(orch) if "limit" in n or "resume" in n or "continu" in n]
+
+
+def _limit_script_orch(script, tool_names, *, voice=False, result="OK"):
+    """An orchestrator whose model is ``script(messages)`` (a str is a reply, a
+    tuple names a tool to call) and whose tool limit is 2 calls. Returns it with
+    the tool calls made."""
+    from custom_components.ai_plugin.providers import ChatResponse, ToolCall
+
+    tool_calls: list = []
+
+    async def chat(messages, tools=None, **kwargs):
+        reply = script(messages)
+        if isinstance(reply, str):
+            return ChatResponse(content=reply, tool_calls=[])
+        return ChatResponse(
+            content="Partial.", tool_calls=[ToolCall(id="x", name=reply[0], arguments={})]
+        )
+
+    async def call_tool(name, args, **kwargs):
+        tool_calls.append(name)
+        return result
+
+    provider = MagicMock()
+    provider.async_chat = chat
+    mcp = MagicMock()
+    mcp.get_tool_schemas = MagicMock(
+        return_value=[{"type": "function", "function": {"name": n}} for n in tool_names]
+    )
+    mcp.call_tool = call_tool
+    orch = _make_orch_with_mcp(mcp, provider)
+    orch._max_tool_iterations = 2
+    if voice:
+        orch._is_voice_device = lambda device_id: True
+    return orch, tool_calls
+
+
+def _asks_to_continue(reply: str) -> bool:
+    from custom_components.ai_plugin.i18n import L
+
+    return reply.endswith(L.template("note_tool_limit", "en")) and reply.endswith("?")
+
+
+@pytest.mark.parametrize(
+    ("message", "result", "retry_marker", "loop"),
+    [
+        # 5e: a command with no actuator call would be retried with the actuators.
+        ("Turn on the light", "OK", "ACTION command", "HassGetState"),
+        # 5b: a state-set question without list_entities.
+        ("Which lights are on?", "OK", "You did NOT call", "HassGetState"),
+        # 5c: a get_entity miss is retried with search_entities.
+        ("How warm is the bedroom", "No entity matches 'bedroom'.", "returned no match",
+         "get_entity"),
+        # 5f: a list request with no list write.
+        ("Add milk to the shopping list", "OK", "CALL HassListAddItem now", "HassGetState"),
+    ],
+)
+async def test_tool_limit_in_the_first_loop_runs_no_retry_and_asks(
+    message, result, retry_marker, loop
+) -> None:
+    """The first loop ran out of calls. Each grounding retry would run more
+    tools (turn the light on, write the list) after the limit: none may start,
+    and the question ends the reply."""
+    seen_retry: list = []
+
+    def script(messages):
+        if any(retry_marker in str(m.get("content")) for m in messages):
+            seen_retry.append(True)
+            return ("HassTurnOn",)
+        return (loop,)
+
+    orch, tool_calls = _limit_script_orch(
+        script,
+        (loop, "list_entities", "search_entities", "HassTurnOn", "HassListAddItem"),
+        result=result,
+    )
+    reply = await orch.async_process(message, "c", "en")
+
+    assert seen_retry == []
+    assert tool_calls == [loop, loop]
+    assert reply.startswith("Partial.")
+    assert _asks_to_continue(reply)
+
+
+async def test_tool_limit_of_zero_runs_no_forced_search_and_asks() -> None:
+    """With no tool call allowed at all, the web search that 5d would force
+    (it needs a turn with no tool call) is a tool run after the limit."""
+    orch, tool_calls = _limit_script_orch(lambda m: ("loop_tool",), ("loop_tool",))
+    orch._max_tool_iterations = 0
+    search = MagicMock()
+    search.async_search = AsyncMock(return_value="results")
+    orch._web_search = search
+    reply = await orch.async_process("What is the news today in Berlin?", "c", "en")
+
+    search.async_search.assert_not_awaited()
+    assert tool_calls == []
+    assert _asks_to_continue(reply)
+
+
+async def test_tool_limit_question_reaches_a_streaming_voice_pipeline() -> None:
+    """On a streamed turn, sentences may already have gone out; the question
+    must still be delivered through the stream, and last."""
+    from custom_components.ai_plugin.providers import ChatResponse, ToolCall
+
+    orch, tool_calls = _limit_script_orch(lambda m: ("loop_tool",), ("loop_tool",), voice=True)
+
+    async def stream(messages, tools=None, on_delta=None, **kwargs):
+        on_delta("Let me look. Still looking, ")
+        on_delta("one moment.")
+        return ChatResponse(
+            content="Let me look. Still looking, one moment.",
+            tool_calls=[ToolCall(id="x", name="loop_tool", arguments={})],
+        )
+
+    orch._provider.async_chat_stream = stream
+    got: list[str] = []
+    reply = await orch.async_process("Tell me a story", "c", "en", on_delta=got.append)
+
+    assert tool_calls == ["loop_tool", "loop_tool"]
+    assert _asks_to_continue(reply)
+    spoken = " ".join("".join(got).split())
+    assert spoken.endswith(" ".join(reply.split()[-10:]))
+    assert "Should I continue?" in spoken
+
+
+def _orch_with_a_reminder_to_replace(*, hit_limit: bool):
+    """An orchestrator with one reminder already scheduled, whose model sets a
+    corrected one with ``loop_tool``. With ``hit_limit`` the loop never ends;
+    otherwise the model says what it did after one call."""
+    from datetime import UTC, datetime, timedelta
+
+    from custom_components.ai_plugin.scheduler import Job
+
+    due = datetime(2026, 12, 20, 15, 0, tzinfo=UTC)
+    old = Job(id="old", kind="reminder", due=due, text="Dentist", person_id="person.anna")
+    new = Job(
+        id="new", kind="reminder", due=due + timedelta(minutes=30), text="Dentist",
+        person_id="person.anna",
+    )
+    jobs = [old]
+    scheduler = MagicMock()
+    scheduler.async_handle_spoken = AsyncMock(return_value=None)
+    scheduler.jobs = lambda: list(jobs)
+    scheduler.async_cancel = AsyncMock()
+
+    def script(messages):
+        if hit_limit or not any(m.get("role") == "tool" for m in messages):
+            return ("loop_tool",)
+        return "I've updated the reminder to 15:30."
+
+    orch, tool_calls = _limit_script_orch(script, ("loop_tool",))
+    real_call = orch._mcp.call_tool
+
+    async def call_tool(name, args, **kwargs):
+        if new not in jobs:
+            jobs.append(new)
+        return await real_call(name, args, **kwargs)
+
+    orch._mcp.call_tool = call_tool
+    orch._scheduler = scheduler
+    return orch, scheduler
+
+
+async def test_a_finished_turn_still_cancels_the_reminder_it_replaced() -> None:
+    """The control: without the limit, the old reminder is cancelled as before."""
+    orch, scheduler = _orch_with_a_reminder_to_replace(hit_limit=False)
+    reply = await orch.async_process("Actually make it 15:30", "c", "en")
+
+    scheduler.async_cancel.assert_awaited_once()
+    assert [j.id for j in scheduler.async_cancel.await_args.args[0]] == ["old"]
+    assert not _asks_to_continue(reply)
+
+
+async def test_tool_limit_does_not_cancel_the_reminder_it_may_replace() -> None:
+    """A turn cut short must not delete the user's earlier reminder on a guess:
+    the old one stays, the reply says both may go off, and the question is last."""
+    from custom_components.ai_plugin.i18n import L
+
+    orch, scheduler = _orch_with_a_reminder_to_replace(hit_limit=True)
+    reply = await orch.async_process("Actually make it 15:30", "c", "en")
+
+    scheduler.async_cancel.assert_not_awaited()
+    assert L.template("schedule_old_kept", "en") in reply
+    assert _asks_to_continue(reply)
+    assert reply.index(L.template("schedule_old_kept", "en")) < reply.index("Should I continue?")
+    assert "schedule_old_kept" in orch.last_turn["safeguards"]
+    assert _asks_to_continue(orch._context_mgr.get_history("c")[-1]["content"])
+
+
+async def test_tool_limit_without_a_replaceable_reminder_adds_no_schedule_note() -> None:
+    from custom_components.ai_plugin.i18n import L
+
+    orch, scheduler = _orch_with_a_reminder_to_replace(hit_limit=True)
+    reply = await orch.async_process("Also remind me an hour before", "c", "en")
+
+    scheduler.async_cancel.assert_not_awaited()
+    assert L.template("schedule_old_kept", "en") not in reply
+    assert _asks_to_continue(reply)
+
+
+async def test_tool_limit_in_the_action_retry_asks() -> None:
+    """The model narrates, the action retry runs, and it runs out of calls."""
+
+    def script(messages):
+        if "ACTION command" in str(messages[-1].get("content")) or any(
+            "ACTION command" in str(m.get("content")) for m in messages
+        ):
+            return ("loop_tool",)
+        return "I'll turn it on."
+
+    orch, tool_calls = _limit_script_orch(script, ("loop_tool", "HassTurnOn"))
+    reply = await orch.async_process("Turn on the light", "c", "en")
+
+    assert tool_calls == ["loop_tool", "loop_tool"]
+    assert "HassTurnOn" not in tool_calls
+    assert _asks_to_continue(reply)
+    assert "I'll turn it on" not in reply
+
+
+async def test_tool_limit_in_the_state_set_retry_asks_and_nothing_follows() -> None:
+    def script(messages):
+        if any("You did NOT call" in str(m.get("content")) for m in messages):
+            return ("loop_tool",)
+        return "Two lights are on."
+
+    orch, tool_calls = _limit_script_orch(script, ("loop_tool", "list_entities"))
+    reply = await orch.async_process("Which lights are on?", "c", "en")
+
+    assert tool_calls == ["loop_tool", "loop_tool"]
+    assert _asks_to_continue(reply)
+
+
+async def test_tool_limit_in_the_list_retry_asks_after_the_write_it_made() -> None:
+    def script(messages):
+        if any("CALL HassListAddItem now" in str(m.get("content")) for m in messages):
+            return ("HassListAddItem",)
+        return "I've added the milk."
+
+    orch, tool_calls = _limit_script_orch(script, ("HassListAddItem",))
+    reply = await orch.async_process("Add milk to the shopping list", "c", "en")
+
+    assert tool_calls == ["HassListAddItem", "HassListAddItem"]
+    assert _asks_to_continue(reply)
+
+
+async def test_tool_limit_after_an_action_is_not_silenced_on_a_satellite() -> None:
+    """The light came on, which on a satellite is normally the whole answer. The
+    limit was hit, so the question must still be spoken."""
+    orch, tool_calls = _limit_script_orch(
+        lambda messages: ("HassTurnOn",),
+        ("HassTurnOn",),
+        voice=True,
+        result='{"response_type": "action_done"}',
+    )
+    reply = await orch.async_process("Turn on the light", "c", "en")
+
+    assert tool_calls == ["HassTurnOn", "HassTurnOn"]
+    assert reply != ""
+    assert _asks_to_continue(reply)
+    # What the user is asked is also what history keeps.
+    assert _asks_to_continue(orch._context_mgr.get_history("c")[-1]["content"])
+
+
+async def test_tool_limit_question_survives_a_claim_check() -> None:
+    """The actuator failed, so the check rewrites the model's "I've turned it
+    on". The question must still end the reply."""
+    from custom_components.ai_plugin.i18n import L
+    from custom_components.ai_plugin.providers import ChatResponse, ToolCall
+
+    orch, _ = _limit_script_orch(
+        lambda m: ("HassTurnOn",), ("HassTurnOn",), result="[Not done: no such light]"
+    )
+
+    async def chat(messages, tools=None, **kwargs):
+        return ChatResponse(
+            content="I've turned on the light.",
+            tool_calls=[ToolCall(id="x", name="HassTurnOn", arguments={})],
+        )
+
+    orch._provider.async_chat = chat
+    reply = await orch.async_process("Turn on the light", "c", "en")
+
+    assert "I've turned on" not in reply
+    assert L.template("err_action_failed", "en") in reply
+    assert _asks_to_continue(reply)
 
 
 async def test_no_tools_skips_tool_loop() -> None:

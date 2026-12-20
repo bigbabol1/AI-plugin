@@ -43,7 +43,7 @@ templates:
   sweep_room_on: "OK, wszystko włączone ({area})."
   sweep_room_off: "OK, wszystko wyłączone ({area})."
   action_done: "Gotowe."
-  note_tool_limit:   "[Uwaga: osiągnięto limit narzędzi — odpowiedź może być niepełna.]"
+  note_tool_limit:   "Osiągnąłem limit wywołań narzędzi, zanim skończyłem. Wcześniejsze szczegóły mogły zostać przycięte z rozmowy, więc nie gwarantuję, że wznowię dokładnie w miejscu, w którym przerwałem. Mam kontynuować?"
   tool_wait:         "Chwileczkę."
 
   time_is:           "Jest {time}."
@@ -82,6 +82,7 @@ templates:
   schedule_not_changed: "Niczego nie zmieniłem. Podaj nową godzinę, a ją ustawię."
   schedule_switched_off: "Nie mogę tu ustawiać budzików ani przypomnień, więc nic nie zostało ustawione."
   schedule_not_set: "Nie udało mi się tego ustawić, więc nie ma żadnego przypomnienia."
+  schedule_old_kept: "Wcześniejsze przypomnienie lub budzik, które ten mógłby zastąpić, nadal jest ustawione, więc mogą się odezwać oba. Powiedz, a anuluję stary."
   list_not_added: "Nie udało mi się dodać tego do listy, więc nic nie zostało dodane."
   list_added: "Dodałem je do listy {label}."
   music_moved: "Muzyka gra teraz w {label}."

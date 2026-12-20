@@ -124,6 +124,7 @@ from ..scheduler import (
     claims_schedule_changed,
     claims_schedule_set,
     names_later_time,
+    replaced_jobs,
 )
 from ..tools.calendar_events import (
     TOOL_NAME as CALENDAR_TOOL,
@@ -283,6 +284,14 @@ _ENROLL_ASK_SECONDS = 120.0
 _IN_SCHEDULED_RUN: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "ai_plugin_in_scheduled_run", default=False
 )
+class _ToolLimitReply(str):
+    """What the model had said when a tool loop ran out of tool calls.
+
+    The type is the signal: a reply that merely mentions a limit is not one, and
+    a retry that is handed one knows that no further tool may run this turn.
+    """
+
+
 # The reply before this turn's message, set where the turn starts.
 _PREVIOUS_REPLY: contextvars.ContextVar[str] = contextvars.ContextVar(
     "ai_plugin_previous_reply", default=""
@@ -1274,6 +1283,11 @@ class Orchestrator(
                 raise
 
             model_reply = reply
+            # The tool calls ran out (here or in a retry below): from then on
+            # no tool may run this turn, no retry may start one, and the reply
+            # ends in the question whether to go on, however the checks below
+            # change what came before it.
+            limit_hit = isinstance(reply, _ToolLimitReply)
             # 5a. A short turn that read like talk in the room ("Little white
             # flowers on it." after a false wake, 2026-12-05) and gave the
             # model nothing to do: no reply, before any retry below could
@@ -1297,7 +1311,8 @@ class Orchestrator(
             # the action is its purpose.
             readonly_schemas = _readonly_schemas(tool_schemas)
             if (
-                readonly_schemas
+                not limit_hit
+                and readonly_schemas
                 and _is_state_set_query(message)
                 and not _any_list_entities_call(tool_msgs)
                 # media_command('status') already grounds media questions
@@ -1330,7 +1345,11 @@ class Orchestrator(
                         device_id=device_id, language=language,
                         blocked=_WRITE_TOOL_NAMES,
                     )
-                    if _any_list_entities_call(tool_msgs2):
+                    if isinstance(reply2, _ToolLimitReply):
+                        limit_hit = True
+                        reply = reply2
+                        tool_msgs = tool_msgs + tool_msgs2
+                    elif _any_list_entities_call(tool_msgs2):
                         reply = reply2
                         tool_msgs = tool_msgs + tool_msgs2
                 except Exception:  # noqa: BLE001
@@ -1343,7 +1362,8 @@ class Orchestrator(
             # find" instead of broadening the search.
             missed_name = _get_entity_missed(tool_msgs)
             if (
-                missed_name is not None
+                not limit_hit
+                and missed_name is not None
                 and readonly_schemas
                 and not _any_tool_call(tool_msgs, "search_entities")
             ):
@@ -1373,7 +1393,11 @@ class Orchestrator(
                         device_id=device_id, language=language,
                         blocked=_WRITE_TOOL_NAMES,
                     )
-                    if _any_tool_call(tool_msgs3, "search_entities"):
+                    if isinstance(reply3, _ToolLimitReply):
+                        limit_hit = True
+                        reply = reply3
+                        tool_msgs = tool_msgs + tool_msgs3
+                    elif _any_tool_call(tool_msgs3, "search_entities"):
                         reply = reply3
                         tool_msgs = tool_msgs + tool_msgs3
                 except Exception:  # noqa: BLE001
@@ -1397,7 +1421,8 @@ class Orchestrator(
             # Only for a question about the user, though: a note cannot say
             # what is on in Berlin today (see _speaks_of_the_user).
             _needs_search = (
-                self._web_search is not None
+                not limit_hit
+                and self._web_search is not None
                 and readonly_schemas
                 and not tool_msgs
                 and (
@@ -1453,6 +1478,7 @@ class Orchestrator(
                     )
                     reply = reply4
                     tool_msgs = tool_msgs + tool_msgs4
+                    limit_hit = limit_hit or isinstance(reply4, _ToolLimitReply)
                 except Exception:  # noqa: BLE001
                     _LOGGER.exception(
                         "AI Plugin: web-search grounding retry failed — keeping original reply"
@@ -1465,7 +1491,8 @@ class Orchestrator(
             # user gets the "couldn't produce" fallback while the device
             # stays off. Inject a corrective and re-run once.
             if (
-                tool_schemas
+                not limit_hit
+                and tool_schemas
                 and _is_action_command(message)
                 # A list request has its own retry below (5f), with the list
                 # tools and an instruction about lists, not about lights.
@@ -1527,7 +1554,11 @@ class Orchestrator(
                         device_id=device_id, language=language,
                         blocked=retry_blocked,
                     )
-                    if _any_actuator_call(tool_msgs5):
+                    if isinstance(reply5, _ToolLimitReply):
+                        limit_hit = True
+                        reply = reply5
+                        tool_msgs = tool_msgs + tool_msgs5
+                    elif _any_actuator_call(tool_msgs5):
                         reply = reply5
                         tool_msgs = tool_msgs + tool_msgs5
                     elif _is_action_promise(reply5) or _is_action_promise(reply):
@@ -1562,7 +1593,8 @@ class Orchestrator(
                 if t.get("function", {}).get("name") in _LIST_ADD_TOOL_NAMES
             ]
             if (
-                list_tools
+                not limit_hit
+                and list_tools
                 and asks_to_add_to_list(message)
                 and not _list_write_landed(tool_msgs)
                 and not self._brought_tool_ran(tool_msgs)
@@ -1590,11 +1622,17 @@ class Orchestrator(
                 except Exception:  # noqa: BLE001
                     _LOGGER.exception("AI Plugin: list grounding retry failed")
                     reply6, tool_msgs6 = "", []
+                if isinstance(reply6, _ToolLimitReply):
+                    # What the retry ran happened, so it is kept; the reply
+                    # below ends in the question whether it landed or not.
+                    limit_hit = True
+                    tool_msgs = tool_msgs + tool_msgs6
                 # The first reply's "I've added them" was a guess made before
                 # anything was added (it named the shopping list for the cookie
                 # baking list, 2026-12-09); the rest of it, the recipe, stays.
                 if _list_write_landed(tool_msgs6):
-                    tool_msgs = tool_msgs + tool_msgs6
+                    if not isinstance(reply6, _ToolLimitReply):
+                        tool_msgs = tool_msgs + tool_msgs6
                     name = written_list_name(tool_msgs6)
                     confirm = (
                         L.template("list_added", lang, label=name) if name else (reply6 or "")
@@ -1731,6 +1769,29 @@ class Orchestrator(
                                 lang,
                             ),
                         )
+                elif limit_hit:
+                    # A turn cut short is not trusted to cancel anything: the
+                    # new job may be one of several a runaway loop made, and
+                    # the old reminder would be gone for good. The old one
+                    # stays, and the user is told that both can go off.
+                    try:
+                        kept = replaced_jobs(
+                            self._scheduler, jobs_before, message, stored_reply, lang
+                        )
+                    except Exception:  # noqa: BLE001 — the reply must still go out
+                        _LOGGER.exception("AI Plugin: could not look for replaced jobs")
+                        kept = []
+                    if kept:
+                        fired.append("schedule_old_kept")
+                        _LOGGER.info(
+                            "AI Plugin: tool limit hit, so %d job(s) this turn may replace "
+                            "were not cancelled: %s",
+                            len(kept), [job.id for job in kept],
+                        )
+                        stored_reply = reply = (
+                            f"{stored_reply.strip()} "
+                            f"{L.template('schedule_old_kept', lang)}"
+                        ).strip()
                 else:
                     try:
                         replaced = await async_drop_replaced(
@@ -1745,10 +1806,20 @@ class Orchestrator(
                                 len(replaced), [job.id for job in replaced],
                             )
             history_reply = stored_reply
+            if limit_hit:
+                # The question must be heard and read: no suppression for the
+                # actions that ran before the limit (the lights came on, but
+                # the user still has to be asked), and it is the last thing
+                # said, after any check above has rewritten what came before.
+                question = L.template("note_tool_limit", lang)
+                stored_reply = f"{stored_reply.strip()} {question}".strip()
+                reply = history_reply = stored_reply
             # Only a satellite stays silent: the voice-mode option shortens
             # replies everywhere, but in text chat or the companion app
             # nobody sees the device, and silence read as "did it work?".
-            if (
+            if limit_hit:
+                pass
+            elif (
                 actuator_acted
                 and on_satellite
                 and not _any_unobservable_action(tool_msgs)
@@ -2231,9 +2302,10 @@ class Orchestrator(
                     gate.close()
                 return enroll_reply, history_messages
 
-        _lang = (language or "en").split("-")[0].lower()
-        suffix = " " + L.template("note_tool_limit", _lang)
-        return (last_response.reply_text() if last_response else "") + suffix, history_messages
+        return (
+            _ToolLimitReply(last_response.reply_text() if last_response else ""),
+            history_messages,
+        )
 
     def _reasoning_active(self) -> bool:
         """The option is on and the model has not refused it."""
