@@ -216,7 +216,7 @@ In every mode, the conversation still ends on a close phrase (*"thanks"*, *"bye"
 A satellite that routes its reply audio to an external media player (Google/Cast, *Mic to MediaPlayer*) can hear its own TTS and treat it as a new turn. That is an acoustic feedback loop: the assistant talks to itself. Three tools address it:
 
 - **Self-echo filter** (Advanced → *Ignore the satellite hearing its own reply*, on by default). The plugin remembers what it just said on each device and silently drops any incoming voice turn that replays it: 70 % of the turn's word pairs, in order, within 30 s. A recognizable command or a bare "yes" is never dropped. The session stays open, so real follow-ups still work. This is the recommended fix.
-- **Quiet gap before listening again.** Above 0 s, the plugin reopens the microphone itself once the reply has finished playing in the room, instead of when the satellite's own playback ends.
+- **Quiet gap before listening again.** Above 0 s, the plugin reopens the microphone itself once the reply has finished playing in the room, instead of when the satellite's own playback ends. With Mic to MediaPlayer installed, this applies only to the satellites it routes to another speaker; the others listen again by themselves, which is quicker.
 - **Force-end conversations on these satellites** (device list). A blunter guard that ends the session after one turn on the listed devices. Use it if STT garbles the echo too much for the filter to catch it.
 
 </details>

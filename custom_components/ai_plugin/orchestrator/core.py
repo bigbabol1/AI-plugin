@@ -159,7 +159,7 @@ from ..tools.memory import (
 )
 from ..tools.web_search import TOOL_SCHEMA as WEB_SEARCH_SCHEMA, WebSearchTool
 from ..tools.browse_url import TOOL_SCHEMA as BROWSE_URL_SCHEMA, BrowseUrlTool
-from ..voice_id import VOICE_ENROLL_SCHEMA, VOICE_ENROLL_TOOL
+from ..voice_id import NAME_MATCH_STRONG, VOICE_ENROLL_SCHEMA, VOICE_ENROLL_TOOL
 from .. import satellite_speech
 
 if TYPE_CHECKING:
@@ -784,7 +784,9 @@ class Orchestrator(
         # answer is a voice sample, never a command (runs before shortcuts,
         # so "turn everything off" is recorded, not executed).
         if self._voice_id is not None and self._voice_id.enrollment_active(device_id):
-            enroll_reply = await self._voice_id.async_enrollment_turn(message, device_id)
+            enroll_reply = await self._enroll_correction(message, device_id, lang)
+            if enroll_reply is None:
+                enroll_reply = await self._voice_id.async_enrollment_turn(message, device_id)
             if enroll_reply is not None:
                 return enroll_reply
         if self._voice_id is not None and device_id:
@@ -3100,9 +3102,10 @@ class Orchestrator(
     ) -> str:
         """Tool handler: begin a guided enrollment on the calling satellite.
 
-        Without a usable name it falls back to the person voice recognition
-        named on this very turn (enrolling another microphone for someone
-        already known). On success the first question becomes the reply
+        Without a usable name it asks, also when voice recognition has a
+        person in mind: whoever wants their voice learned is often someone it
+        gets wrong, and the answers would be saved as the other person's voice
+        (2026-12-20). On success the first question becomes the reply
         verbatim (see _tool_loop); on failure the result says plainly that
         nothing started, so the model cannot announce a success.
         """
@@ -3111,8 +3114,8 @@ class Orchestrator(
             return "[Voice enrollment is not available here. Nothing was started.]"
         name = str(arguments.get("person") or "").strip()
         person_id = vid.find_person(name) if name else None
-        if person_id is None and not name:
-            person_id = (self._turn_speakers or {}).get(device_id)
+        if person_id is None and not name and len(vid.persons()) == 1:
+            person_id = next(iter(vid.persons()))
         if person_id is None:
             if self._enroll_ask is None:
                 self._enroll_ask = {}
@@ -3154,10 +3157,44 @@ class Orchestrator(
             return started
         if "NOT started" not in result:
             return None
-        # Not started for want of a name: _start_voice_enrollment noted the
-        # question, so the answer is matched as a name.
+        return self._enroll_ask_who(device_id, lang)
+
+    async def _enroll_correction(self, message: str, device_id: str, lang: str) -> str | None:
+        """Someone says, in the middle of an enrollment, that it runs for the
+        wrong person: "Learn my voice, I'm <name>" again, "I'm <name>" or "I'm
+        not <name>". Its samples are taken back and it starts over for the
+        right one. "Learn my voice. I'm ..." was saved as the first answer, and
+        seven more followed, all under the other person's name (2026-12-20).
+        """
+        vid = self._voice_id
+        session = vid.sessions.get(device_id)
+        if session is None or not session.asked:
+            return None  # chosen on the settings screen, not started yet
+        text = (message or "").strip()
+        if any(rx.match(text) for rx in L.pattern_list("voice_enroll_request", lang)):
+            await vid.async_discard_enrollment(device_id, message)
+            return self._enroll_request(message, device_id, lang)
+        for rx in L.pattern_list("voice_enroll_name", lang):
+            found = rx.match(text)
+            if not found:
+                continue
+            # Only a close match: "I'm tired" is an answer, not a name.
+            person_id = vid.find_person(found.group("name"), NAME_MATCH_STRONG)
+            if person_id is None or (person_id == session.person_id) != bool(found.group("not")):
+                return None
+            await vid.async_discard_enrollment(device_id, message)
+            if found.group("not"):
+                return self._enroll_ask_who(device_id, lang)
+            return vid.start_enrollment(device_id, person_id, lang)
+        return None
+
+    def _enroll_ask_who(self, device_id: str, lang: str) -> str:
+        """Ask which person is speaking; the next answer is matched in code."""
         from ..voice_id.enrollment import prompts_for  # noqa: PLC0415
 
+        if self._enroll_ask is None:
+            self._enroll_ask = {}
+        self._enroll_ask[device_id] = (time.monotonic(), False)
         names = ", ".join(sorted(str(p["name"]) for p in self._voice_id.persons().values()))
         return str(prompts_for(lang)["who"]).format(names=names)
 

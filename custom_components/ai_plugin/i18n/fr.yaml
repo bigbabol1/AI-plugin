@@ -100,6 +100,9 @@ patterns:
   # Asking to learn the speaker's voice, optionally with their name: voice enrollment starts in code.
   voice_enroll_request:
     - '^(?:(?:s''il\s+te\s+plaît|s’il\s+te\s+plaît|stp)[,\s]+)?(?:peux-tu\s+|tu\s+peux\s+)?(?:apprends|apprendre|apprenez|mémorise|reconnais)\s+ma\s+voix(?:\s+s''il\s+te\s+plaît)?(?:[,.!]?\s*(?:je\s+suis|c''est|c’est)\s+(?P<name>[\wàâçéèêëîïôûùüÿ''-]+))?\s*[.!?]*$'
+  # A bare "I'm <name>" (or "I'm not <name>") in the middle of an enrollment: the wrong person was picked.
+  voice_enroll_name:
+    - '^(?:non[,.!]?\s+)?(?:(?:je\s+suis|c''est|c’est|je\s+ne\s+suis|ce\s+n''est|ce\s+n’est|je\s+m''appelle|je\s+m’appelle)\s+)(?P<not>pas\s+)?(?P<name>[^\W\d_][\w''’-]*)\s*[.!?]*$'
   # A diary note about the weather: never kept, whatever the writer does.
   diary_weather:
     - '\b(?:météo\w*|prévisions?)\b'

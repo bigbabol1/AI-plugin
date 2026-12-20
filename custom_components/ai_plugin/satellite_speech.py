@@ -154,6 +154,17 @@ def mic2mp_for(hass, satellite: str):
     return None
 
 
+def plays_on_itself(hass, satellite: str) -> bool:
+    """True when ``satellite`` is known to speak its replies on its own speaker:
+    Mic to MediaPlayer runs here and does not route this one. Without it
+    nothing tells where replies play, so the answer is False."""
+    try:
+        return bool(hass.data.get("mic_to_mediaplayer")) and mic2mp_for(hass, satellite) is None
+    except Exception:  # noqa: BLE001
+        _LOGGER.debug("AI Plugin: routing lookup failed", exc_info=True)
+        return False
+
+
 def speech_url(hass, text: str, pipeline) -> str | None:
     """Render ``text`` with the pipeline's TTS engine, language and voice;
     returns the (relative) audio URL, or None if that is not possible."""

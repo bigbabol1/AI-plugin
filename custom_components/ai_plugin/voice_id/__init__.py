@@ -224,22 +224,46 @@ class VoiceIDManager:
         await self._async_save()
         return removed
 
-    async def _async_add_sample(self, person_id: str, vec, device_id: str) -> None:
+    async def _async_add_sample(self, person_id: str, vec, device_id: str) -> dict:
         group = self.mic_group(device_id)
         samples = self._data["profiles"].setdefault(person_id, [])
-        samples.append(
-            {
-                "vec": [round(float(v), 5) for v in vec],
-                "device_id": device_id,
-                "mic_group": group,
-                "ts": int(time.time()),
-            }
-        )
+        sample = {
+            "vec": [round(float(v), 5) for v in vec],
+            "device_id": device_id,
+            "mic_group": group,
+            "ts": int(time.time()),
+        }
+        samples.append(sample)
         same = [s for s in samples if s.get("mic_group") == group]
         if len(same) > MAX_SAMPLES_PER_MIC:
             oldest = min(same, key=lambda s: s.get("ts", 0))
             samples.remove(oldest)
         await self._async_save()
+        return sample
+
+    async def async_discard_enrollment(self, device_id: str, text: str) -> None:
+        """End the session on this satellite and take its samples back out.
+
+        It was running for the wrong person, so they are someone else's voice.
+        ``text`` is the turn that said so; its audio is dropped too.
+        """
+        self.buffers.take(text)
+        session = self.sessions.stop(device_id)
+        if session is None or not session.samples:
+            return
+        wrong = {id(s) for s in session.samples}
+        kept = [
+            s for s in self._data["profiles"].get(session.person_id, []) if id(s) not in wrong
+        ]
+        if kept:
+            self._data["profiles"][session.person_id] = kept
+        else:
+            self._data["profiles"].pop(session.person_id, None)
+        await self._async_save()
+        _LOGGER.info(
+            "AI Plugin voice ID: enrollment for %s was for the wrong person, %d samples removed",
+            session.name, len(wrong),
+        )
 
     # ── HA lookups ──────────────────────────────────────────────────────────
 
@@ -276,12 +300,12 @@ class VoiceIDManager:
             return str(info["user_id"])
         return "person_" + person_id.split(".", 1)[-1]
 
-    def find_person(self, name: str) -> str | None:
+    def find_person(self, name: str, minimum: float = NAME_MATCH_MIN) -> str | None:
         """Match a spoken name to exactly one person entity, else None.
 
         Speech-to-text mangles names, often into ordinary words, so this
         is fuzzy: the best of the
-        whole-name and per-word similarity must reach NAME_MATCH_MIN and lead
+        whole-name and per-word similarity must reach ``minimum`` and lead
         the next person by NAME_MATCH_LEAD. Only HA's own people compete, and
         the session's first sentence says the name back, so a wrong pick is
         heard and can be stopped.
@@ -318,7 +342,7 @@ class VoiceIDManager:
             ((_similarity(str(p["name"])), pid) for pid, p in self.persons().items()),
             reverse=True,
         )
-        if not ranked or ranked[0][0] < NAME_MATCH_MIN:
+        if not ranked or ranked[0][0] < minimum:
             return None
         if len(ranked) > 1 and ranked[0][0] - ranked[1][0] < NAME_MATCH_LEAD:
             return None
@@ -755,7 +779,9 @@ class VoiceIDManager:
             except Exception:  # noqa: BLE001
                 _LOGGER.debug("AI Plugin voice ID: enrollment fingerprint failed", exc_info=True)
         if vec is not None:
-            await self._async_add_sample(session.person_id, vec, session.device_id)
+            session.samples.append(
+                await self._async_add_sample(session.person_id, vec, session.device_id)
+            )
         reply, finished = self.sessions.answer(session, vec is not None)
         _LOGGER.info(
             "AI Plugin voice ID: enrollment answer for %s %s (%d saved%s)",

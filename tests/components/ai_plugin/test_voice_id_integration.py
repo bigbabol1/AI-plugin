@@ -329,16 +329,21 @@ async def test_volatile_block_speaker_line() -> None:
     assert "[SPEAKER]" not in await orch._build_volatile_block(None, "c1")
 
 
-def test_enrollment_without_a_name_uses_the_recognised_speaker() -> None:
-    """'Let's do some voice samples' from someone already recognised adds
-    samples for this microphone to their profile."""
+def test_enrollment_without_a_name_asks_even_with_a_recognised_speaker() -> None:
+    """2026-12-20: the person last recognised on the satellite was taken for the
+    one now asking, whose answers were then saved as the other's voice."""
     mgr = _manager([ANNA, BEN])
     orch = _voice_orch(mgr)
     orch._turn_speakers = {"sat1": "person.ben"}
-    orch._enroll_replies = {}
     out = orch._start_voice_enrollment({}, "sat1", "en")
-    assert "started" in out and "Ben" in out
-    assert mgr.sessions.get("sat1").person_id == "person.ben"
+    assert "NOT started" in out and not mgr.sessions.active("sat1")
+
+
+def test_enrollment_without_a_name_needs_none_in_a_home_of_one() -> None:
+    mgr = _manager([ANNA])
+    orch = _voice_orch(mgr)
+    orch._start_voice_enrollment({}, "sat1", "en")
+    assert mgr.sessions.get("sat1").person_id == "person.anna"
 
 
 def test_enrollment_without_a_name_or_speaker_asks() -> None:
@@ -1117,3 +1122,98 @@ def test_other_voice_talk_is_not_a_request() -> None:
     orch = _voice_orch(mgr)
     assert orch._enroll_request("What did you learn about my voice?", "sat1", "en") is None
     assert orch._enroll_request("Learn my voice and turn off the light", "sat1", "en") is None
+
+
+# ── an enrollment running for the wrong person ───────────────────────────────
+
+
+async def _wrong_session(lang="en"):
+    """Ben has two samples of his own; a session runs for him with two answers
+    that Anna gave."""
+    mgr = _manager([ANNA, BEN], embedder=_FakeEmbedder(_unit(1)))
+    await _enroll(mgr, "person.ben", _unit(1, 1), n=2)
+    orch = _voice_orch(mgr)
+    orch._turn_speakers = {"sat1": "person.ben"}
+    mgr.start_enrollment("sat1", "person.ben", lang)
+    for text in ("I went to work", "Rice, it is good"):
+        await _say(mgr, orch, text, lang)
+    assert len(mgr._data["profiles"]["person.ben"]) == 4
+    return mgr, orch
+
+
+async def _say(mgr, orch, text, lang="en"):
+    mgr.buffers.put(text, b"\x00\x01" * 100)
+    return await orch.async_process(
+        message=text, conversation_id="c1", language=lang, device_id="sat1"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "lang"),
+    [
+        ("Learn my voice. I'm Anna.", "en"),
+        ("Learn my voice. I'm Hanna.", "en"),  # misheard
+        ("I'm Anna.", "en"),
+        ("No, I'm Anna!", "en"),
+        ("Nein, ich bin Anna.", "de"),
+        ("Nee, ik ben Anna.", "nl"),
+        ("Non, je suis Anna.", "fr"),
+        ("No, soy Anna.", "es"),
+        ("Não, eu sou a Anna.", "pt"),
+        ("Nie, jestem Anna.", "pl"),
+    ],
+)
+async def test_naming_oneself_moves_the_enrollment(text, lang) -> None:
+    mgr, orch = await _wrong_session(lang)
+    reply = await _say(mgr, orch, text, lang)
+    assert "Anna" in reply
+    assert mgr.sessions.get("sat1").person_id == "person.anna"
+    assert mgr.sessions.get("sat1").saved == 0
+    # Ben keeps his own two; Anna's answers are gone and the correction is no sample.
+    assert len(mgr._data["profiles"]["person.ben"]) == 2
+    assert "person.anna" not in mgr._data["profiles"]
+    await _say(mgr, orch, "I baked cookies today", lang)
+    assert len(mgr._data["profiles"]["person.anna"]) == 1
+    orch._provider.async_chat.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("text", "lang"),
+    [
+        ("Learn my voice.", "en"),
+        ("I'm not Ben.", "en"),
+        ("Ich bin nicht Ben.", "de"),
+        ("Ik ben niet Ben.", "nl"),
+        ("Je ne suis pas Ben.", "fr"),
+        ("No soy Ben.", "es"),
+        ("Não sou o Ben.", "pt"),
+        ("Nie jestem Ben.", "pl"),
+    ],
+)
+async def test_the_wrong_person_without_a_name_is_asked_about(text, lang) -> None:
+    mgr, orch = await _wrong_session(lang)
+    reply = await _say(mgr, orch, text, lang)
+    assert reply == str(ve.prompts_for(lang)["who"]).format(names="Anna, Ben")
+    assert not mgr.sessions.active("sat1")
+    assert len(mgr._data["profiles"]["person.ben"]) == 2
+    await _say(mgr, orch, "Anna", lang)
+    assert mgr.sessions.get("sat1").person_id == "person.anna"
+
+
+@pytest.mark.parametrize(
+    "text", ["I'm tired.", "I'm Ben.", "I'm not Anna.", "I'm baking cookies with Anna.", "It's cold."]
+)
+async def test_ordinary_answers_stay_answers(text) -> None:
+    mgr, orch = await _wrong_session()
+    await _say(mgr, orch, text)
+    session = mgr.sessions.get("sat1")
+    assert session.person_id == "person.ben" and session.saved == 3
+
+
+async def test_a_wrong_first_enrollment_leaves_no_empty_profile() -> None:
+    mgr = _manager([ANNA, BEN], embedder=_FakeEmbedder(_unit(1)))
+    orch = _voice_orch(mgr)
+    mgr.start_enrollment("sat1", "person.ben", "en")
+    await _say(mgr, orch, "I went to work")
+    await _say(mgr, orch, "I'm Anna.")
+    assert "person.ben" not in mgr._data["profiles"]

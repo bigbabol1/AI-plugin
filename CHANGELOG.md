@@ -4,6 +4,22 @@ All notable changes to AI Plugin are documented in this file.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## v1.6.2
+
+### Fixed
+
+- **"Learn my voice" asks who is speaking.** Said without a name, it took the person last
+  recognised on that satellite and saved the answers as their voice, also when someone
+  else was speaking. In a home of two or more it now always asks. While the questions are
+  running, "I'm Anna", "I'm not Ben" or "Learn my voice, I'm Anna" starts over for the
+  right person and takes the answers saved so far back out; they were kept as one more
+  answer before.
+
+- **No 3-second pause before listening again on a satellite's own speaker.** *Quiet gap
+  before listening again* is meant for replies played on another speaker, but held back
+  every satellite. One that Mic to MediaPlayer does not route now listens again as soon as
+  its own reply ends. Without Mic to MediaPlayer the setting still applies to all.
+
 ## v1.6.1
 
 ### Added

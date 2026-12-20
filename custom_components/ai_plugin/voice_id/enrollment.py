@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 TARGET_SAMPLES = 8
 IDLE_TIMEOUT_SECONDS = 180.0
@@ -139,6 +139,8 @@ class Session:
     last_activity: float
     asked: int = 0
     saved: int = 0
+    # What this session stored, so it can be taken back (see async_discard).
+    samples: list[dict] = field(default_factory=list)
 
 
 class EnrollmentSessions:

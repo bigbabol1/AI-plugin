@@ -101,6 +101,9 @@ patterns:
   voice_enroll_request:
     - '^(?:(?:hey|ok|okay|bitte|ja|so)[,\s]+)*(?:kannst\s+du\s+|könntest\s+du\s+|bitte\s+)?(?:lern|lerne|lernen)\s+(?:bitte\s+)?meine\s+stimme(?:\s+(?:kennen|ein))?(?:\s+bitte)?(?:[,.!]?\s*(?:ich\s+bin|hier\s+ist|ich\s+heiße)\s+(?P<name>[\wäöüß''-]+(?:\s+[\wäöüß''-]+)?))?\s*[.!?]*$'
     - '^(?:bitte\s+)?(?:meine\s+)?stimme\s+(?:einlernen|lernen|anlernen)(?:\s+bitte)?\s*[.!?]*$'
+  # A bare "I'm <name>" (or "I'm not <name>") in the middle of an enrollment: the wrong person was picked.
+  voice_enroll_name:
+    - '^(?:nein[,.!]?\s+)?(?:(?:ich\s+bin|hier\s+ist|das\s+ist|ich\s+heiße|mein\s+name\s+ist)\s+)(?P<not>nicht\s+)?(?P<name>[^\W\d_][\w''’-]*)\s*[.!?]*$'
   # A diary note about the weather: never kept, whatever the writer does.
   diary_weather:
     - '\b\w*wetter(?:bericht|vorhersage|lage|aussichten|daten)?\b|\b\w*vorhersage\b|\b(?:höchst|tiefst)(?:wert|temperatur)\w*'

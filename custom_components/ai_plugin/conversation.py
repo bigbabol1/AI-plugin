@@ -52,7 +52,7 @@ from .music_ducking import room_players
 from .orchestrator import Orchestrator
 from .orchestrator.textproc import _speak_degrees
 from .shortcuts.farewell import says_leaving
-from .satellite_speech import mic2mp_for, satellite_entity
+from .satellite_speech import mic2mp_for, plays_on_itself, satellite_entity
 from .shortcuts import looks_like_command
 from .shortcuts.classify import short_talk_candidate, sounds_overheard
 from .shortcuts.registry import names_something_here
@@ -101,6 +101,9 @@ _ECHO_TAIL_TOKENS = 6
 # after this many consecutive links, stop offering a follow-up. A real
 # dialogue that hits the cap just needs the wake word again.
 _MAX_FOLLOW_UP_CHAIN = 4
+# Voice enrollment asks eight questions in a row, some twice; quick answers
+# must not end it half-way, and a loop still has to stop.
+_MAX_ENROLLMENT_CHAIN = 20
 
 # Delayed follow-up. A satellite reopens its microphone the moment ITS OWN
 # playback ends, which on a TTS-rerouted setup is a second before the room
@@ -1294,7 +1297,12 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                 user_input.device_id,
             )
             continue_conversation = False
-        if continue_conversation and chain_len > _MAX_FOLLOW_UP_CHAIN:
+        max_chain = (
+            _MAX_ENROLLMENT_CHAIN
+            if self._enrollment_active(user_input.device_id)
+            else _MAX_FOLLOW_UP_CHAIN
+        )
+        if continue_conversation and chain_len > max_chain:
             _LOGGER.warning(
                 "AI Plugin: %d turns chained on device %s without a pause — "
                 "ending the session to break a possible TTS feedback loop",
@@ -1316,6 +1324,13 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                 if delay > 0 and reply.strip()
                 else None
             )
+            if satellite and plays_on_itself(self.hass, satellite):
+                # The gap is for replies on another speaker. This satellite
+                # knows when its own playback ends and listens again at once;
+                # reopened from here the microphone stayed shut for 3.2 s after
+                # each question, 2.1 s of it the satellite waiting for the
+                # empty announcement to play (bedroom, 2026-12-20).
+                satellite = None
             if satellite:
                 self._schedule_follow_up(
                     user_input.device_id, satellite, reply, delay, history_id

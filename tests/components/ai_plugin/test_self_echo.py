@@ -486,6 +486,7 @@ def _entity_with_satellite(monkeypatch, delay: float = 3.0, features: int = 3):
         CONF_FOLLOW_UP_DELAY: delay,
     })
     hass = MagicMock()
+    hass.data = {}
     hass.states.get.return_value = SimpleNamespace(
         state="idle", attributes={"supported_features": features},
     )
@@ -520,6 +521,61 @@ async def test_zero_delay_keeps_satellite_behaviour(monkeypatch) -> None:
 
     assert result.continue_conversation is True
     assert created == []
+
+
+def _routes(hass, *satellites: str) -> None:
+    """Mic to MediaPlayer runs and routes these satellites to other speakers."""
+    from types import SimpleNamespace
+
+    hass.data["mic_to_mediaplayer"] = {
+        sat: SimpleNamespace(
+            matches_satellite_id=lambda s, sat=sat: s == sat,
+            media_player_entity_id="media_player.kitchen",
+        )
+        for sat in satellites
+    }
+
+
+async def test_satellite_on_its_own_speaker_listens_again_itself(monkeypatch) -> None:
+    """2026-12-20: the gap meant for replies on another speaker kept the
+    microphone of a satellite with its own speaker shut for 3.2 s."""
+    ent, hass, created = _entity_with_satellite(monkeypatch, delay=0.5)
+    _routes(hass, "assist_satellite.other")
+
+    result = await ent.async_process(_voice_input("what's the weather", device_id="d1"))
+
+    assert result.continue_conversation is True
+    assert created == []
+
+
+async def test_routed_satellite_keeps_the_gap(monkeypatch) -> None:
+    ent, hass, created = _entity_with_satellite(monkeypatch, delay=0.5)
+    _routes(hass, "assist_satellite.other", "assist_satellite.sat")
+
+    result = await ent.async_process(_voice_input("what's the weather", device_id="d1"))
+
+    assert result.continue_conversation is False
+    assert len(created) == 1
+    created[0].close()
+
+
+async def test_quick_answers_do_not_end_an_enrollment(monkeypatch) -> None:
+    """The loop guard ends a session after four quick turns; enrollment has
+    eight questions. A real loop still ends."""
+    ent, hass, _ = _entity_with_satellite(monkeypatch, delay=0.0)
+    voice_id = MagicMock()
+    voice_id.enrollment_active.return_value = True
+    voice_id.wants_follow_up.return_value = True
+    ent._orchestrator._voice_id = voice_id
+
+    listening = [
+        (await ent.async_process(_voice_input(f"answer number {n}", device_id="d1")))
+        .continue_conversation
+        for n in range(25)
+    ]
+
+    assert all(listening[:20])
+    assert listening[20] is False
 
 
 async def test_satellite_without_start_conversation_is_left_alone(monkeypatch) -> None:
