@@ -10,6 +10,7 @@ from typing import Any
 
 from ..i18n import SUPPORTED_LANGS, L
 from ..satellite_speech import satellite_in_area
+from . import device_watch
 from .engine import (
     HOME_ZONE,
     KIND_ALARM,
@@ -101,11 +102,16 @@ TOOL_SCHEMAS: list[dict] = [
         "tomorrow at 6'. Spoken once here and sent to their phone. For someone "
         "else, 'remind Anna to buy milk', it goes to that person's phone. For a "
         "place instead of a time, 'remind me to pack the bag when I get home': "
-        "arrive_at 'home' and no time.",
+        "arrive_at 'home' and no time. For a device instead of a time, 'tell me "
+        "when the dishwasher is done': device 'dishwasher', event 'finished' and no time.",
         {
             "text": {
                 "type": "string",
-                "description": "What to remind them of, without the time or the name: 'buy milk'.",
+                "description": (
+                    "What to remind them of, without the time or the name: 'buy milk'. "
+                    "With device: the news to say then, in the user's language, "
+                    "'The dishwasher is done', not their request."
+                ),
             },
             "person": {
                 "type": "string",
@@ -119,6 +125,19 @@ TOOL_SCHEMAS: list[dict] = [
             "leave_from": {
                 "type": "string",
                 "description": "Instead of a time, for 'when I leave work': the place being left.",
+            },
+            "device": {
+                "type": "string",
+                "description": "Instead of a time, for 'let me know when the window opens': the device, 'window'.",
+            },
+            "event": {
+                "type": "string",
+                "enum": list(device_watch.EVENTS),
+                "description": "Only with device: what to wait for.",
+            },
+            "value": {
+                "type": "number",
+                "description": "Only with event 'above' or 'below': the number.",
             },
             **_AREA_PROP,
         },
@@ -162,6 +181,8 @@ TOOL_SCHEMAS: list[dict] = [
 ]
 
 TOOL_NAMES = frozenset(s["function"]["name"] for s in TOOL_SCHEMAS)
+# Device names listed when none or several match "tell me when ...".
+_MAX_NAMED = 12
 _NOT_A_PURPOSE = frozenset({
     "alarm", "the alarm", "wecker", "der wecker", "alarme", "alarma", "budzik", "wekker", "réveil",
 })
@@ -229,7 +250,15 @@ def _alarm_label(raw: object, user_message: str, lang: str) -> str:
 
 
 def place_label(job, scheduler=None) -> str:
-    """'when Anna arrives at Home' for a reminder that waits for a place."""
+    """'when Anna arrives at Home' or 'when Printer is finished' for a
+    reminder that waits for a place or a device."""
+    if getattr(job, "entity_id", None) and getattr(job, "event", None):
+        hass = getattr(scheduler, "_hass", None)
+        state = hass.states.get(job.entity_id) if hass is not None else None
+        name = (state.attributes.get("friendly_name") if state is not None else None) or (
+            job.entity_id.split(".", 1)[-1].replace("_", " ")
+        )
+        return "when " + device_watch.describe(str(name), job.event, job.value)
     if not getattr(job, "place", None):
         return ""
     hass = getattr(scheduler, "_hass", None)
@@ -270,6 +299,7 @@ async def async_call_tool(
     language: str | None,
     user_message: str = "",
     resolve_person: Callable[[str], str | None] | None = None,
+    is_exposed: Callable[[str], bool] | None = None,
 ) -> str:
     """Run one scheduler tool. Never raises; errors go back to the model."""
     try:
@@ -280,7 +310,7 @@ async def async_call_tool(
             return await _async_cancel(scheduler, arguments)
         return await _async_add(
             scheduler, hass, name, arguments, device_id, user_id, person_id,
-            language or "en", user_message, resolve_person,
+            language or "en", user_message, resolve_person, is_exposed,
         )
     except WhenError as exc:
         return f"[Not set: {exc}]"
@@ -291,7 +321,7 @@ async def async_call_tool(
 
 async def _async_add(
     scheduler, hass, name, arguments, device_id, user_id, person_id, language, user_message,
-    resolve_person,
+    resolve_person, is_exposed=None,
 ) -> str:
     lang = language.split("-")[0].lower()
     # "Wake me." got an alarm for 06:00 tomorrow that nobody asked for
@@ -311,6 +341,11 @@ async def _async_add(
         return await _async_add_place_reminder(
             scheduler, hass, arguments, device_id, user_id, person_id, language,
             for_name if someone_else else "",
+        )
+    if name == "set_reminder" and arguments.get("device"):
+        return await _async_add_device_alert(
+            scheduler, hass, arguments, device_id, user_id, person_id, language,
+            for_name if someone_else else "", is_exposed, user_message,
         )
     in_minutes = arguments.get("in_minutes")
     if in_minutes not in (None, ""):
@@ -439,6 +474,90 @@ async def _async_add_place_reminder(
     return f"Reminder set{for_whom} for when {who} {event}: {text}.{note}"
 
 
+async def _async_add_device_alert(
+    scheduler, hass, arguments, device_id, user_id, person_id, language, for_name, is_exposed,
+    user_message,
+) -> str:
+    """'Tell me when the printer is done': a reminder for a device's event."""
+    from ..tools.ha_local.timers import asks_time_left  # noqa: PLC0415
+
+    said = str(arguments.get("device") or "").strip()
+    event = str(arguments.get("event") or "").strip().lower()
+    if not device_watch.is_event(event):
+        return (
+            f"[Not set: 'event' must be one of {', '.join(device_watch.EVENTS)}. If none "
+            "of them is what the user means, tell them you cannot watch for that.]"
+        )
+    value = None
+    if event in device_watch.NUMBER_EVENTS:
+        try:
+            value = float(arguments.get("value"))
+        except (TypeError, ValueError):
+            return f"[Not set: '{event}' needs 'value', the number. Ask for it if none was said.]"
+    text = str(arguments.get("text") or "").strip()
+    if not text:
+        return "[Not set: 'text' must be the sentence to say then.]"
+    among = device_watch.candidates(hass, event, is_exposed) if is_exposed else []
+    found = device_watch.matching(said, among)
+    if event == device_watch.FINISHED:
+        found = device_watch.best_for_finished(hass, found)
+    if len(found) != 1:
+        # Names can be in another language than the request: with the list the
+        # model finds "Fenster" for "window" itself.
+        names = "; ".join(f.name for f in (found or among)[:_MAX_NAMED])
+        if found:
+            return (
+                f"[Not set yet: several devices match {said}: {names}. Call again with "
+                "the one the user named, or ask which.]"
+            )
+        if not among:
+            return (
+                f"[Not set: no device you can see reports that it is {event}, so "
+                "this cannot be watched. Tell the user.]"
+            )
+        return (
+            f"[Not set yet: no device called {said} reports that it is {event}. These do: "
+            f"{names}. The names can be in another language: if one of them means {said}, "
+            "call set_reminder again with exactly that name as device. Only if none does, "
+            "tell the user it cannot be watched.]"
+        )
+    device = found[0]
+    if event == device_watch.FINISHED and asks_time_left(user_message):
+        # "Wie lange braucht der Drucker noch?" came here too (replay, 2026-12-24).
+        return (
+            "[Not set: the user asked how long it still needs, not to be told later. "
+            "Look it up with timer_status and its name, and answer that.]"
+        )
+    state = hass.states.get(device.entity_id)
+    happened = device_watch.has_happened(state, event, value)
+    what = device_watch.describe(device.name, event, value)
+    if happened is None:
+        return f"[Not set: {device.name} gives no reading right now. Tell the user.]"
+    if happened:
+        return f"[Not set: this is the case already: {what}. Tell the user.]"
+    target = device_id
+    if for_name:
+        from ..shortcuts.phone import phones_of  # noqa: PLC0415
+
+        # Their phone, not this room, as for any reminder for someone else.
+        if phones_of(hass, person_id):
+            target = None
+    room = str(arguments.get("area") or "").strip()
+    if room:
+        # A small model puts the device's room here; that is no reason to fail.
+        target = satellite_in_area(hass, room) or target
+    if not target and not person_id:
+        return "[Not set: nowhere to deliver it. Ask which room.]"
+    await scheduler.async_add(
+        KIND_REMINDER,
+        scheduler.now() + timedelta(days=PLACE_REMINDER_DAYS),
+        text=text, device_id=target, user_id=user_id, person_id=person_id,
+        language=language, entity_id=device.entity_id, event=event, value=value,
+    )
+    for_whom = f" for {for_name}" if for_name else ""
+    return f"Set{for_whom}, for one time: when {what}, you will say: {text}"
+
+
 def _on_the_weekday_said(due, now, arguments, user_message, in_minutes, repeat):
     """The weekday the user named wins over the model's day, as for calendar
     events (a walk said for Saturday was put on Friday, 2026-11-12).
@@ -481,6 +600,12 @@ def claims_schedule_set(reply: str) -> bool:
     return _matches_any_language("schedule_set_claim", reply)
 
 
+def claims_alert_set(reply: str) -> bool:
+    """True when a reply promises to say when something happens: "I'll let you
+    know when the printer is done", which nobody will if nothing was set."""
+    return _matches_any_language("alert_set_claim", reply)
+
+
 def _same_scheduled_thing(old, new) -> bool:
     """True when ``new`` is the same reminder, alarm or command as ``old`` at
     another time. The model words a reminder afresh, so one text may hold the other."""
@@ -495,30 +620,41 @@ def _same_scheduled_thing(old, new) -> bool:
     return a == b or bool(a and b and (a in b or b in a))
 
 
-async def async_drop_replaced(
-    scheduler: Scheduler, jobs_before: set[str], message: str, reply: str, lang: str
+def replaced_jobs(
+    scheduler: Scheduler, jobs_before: set[str], message: str, reply: str, lang: str,
+    *, conservative: bool = False,
 ) -> list:
-    """Cancel what this turn's new jobs replace, and return it.
+    """What this turn's new jobs replace, without touching it.
 
     There is no tool to move a reminder, and the model does not cancel the old
     one first: "My bad, it's at 4:30" got "I've updated the reminders" with both
-    the old and the new ones left to ring (2026-11-05). In code, so that the
-    tool descriptions the voice model is tuned on stay as they are.
+    the old and the new ones left to ring (2026-11-05).
     """
     message = (message or "").strip().lower()
     if any(rx.search(message) for rx in L.pattern_list("schedule_keep_both", lang)):
         return []
-    if not (
+    if not conservative and not (
         any(rx.search(message) for rx in L.pattern_list("schedule_correction", lang))
         or _matches_any_language("schedule_changed_claim", reply)
     ):
         return []
     jobs = scheduler.jobs()
     new = [j for j in jobs if j.id not in jobs_before]
-    replaced = [
+    return [
         j for j in jobs
         if j.id in jobs_before and any(_same_scheduled_thing(j, n) for n in new)
     ]
+
+
+async def async_drop_replaced(
+    scheduler: Scheduler, jobs_before: set[str], message: str, reply: str, lang: str
+) -> list:
+    """Cancel what this turn's new jobs replace, and return it.
+
+    In code, so that the tool descriptions the voice model is tuned on stay as
+    they are.
+    """
+    replaced = replaced_jobs(scheduler, jobs_before, message, reply, lang)
     if replaced:
         await scheduler.async_cancel(replaced)
     return replaced
@@ -532,7 +668,7 @@ async def _async_cancel(scheduler, arguments) -> str:
         try:
             chosen = [jobs[int(number) - 1]]
         except (ValueError, TypeError, IndexError):
-            return f"[There is no number {number}. Scheduled:\n{_listing(jobs, now)}]"
+            return f"[There is no number {number}. Scheduled:\n{_listing(jobs, now, scheduler)}]"
     else:
         kind = arguments.get("kind")
         word = str(arguments.get("text") or "").strip().lower()
@@ -543,6 +679,6 @@ async def _async_cancel(scheduler, arguments) -> str:
         if not chosen:
             return "Nothing matching is scheduled."
         if len(chosen) > 1 and arguments.get("all") is not True:
-            return f"Several match; ask which:\n{_listing(chosen, now)}"
+            return f"Several match; ask which:\n{_listing(chosen, now, scheduler)}"
     await scheduler.async_cancel(chosen)
-    return "Cancelled:\n" + _listing(chosen, now)
+    return "Cancelled:\n" + _listing(chosen, now, scheduler)

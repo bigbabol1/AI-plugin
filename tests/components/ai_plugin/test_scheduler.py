@@ -1000,6 +1000,16 @@ async def test_a_correction_cancels_the_old_reminder_for_each_person(
     assert {j.id for j in sched.jobs()} == {other.id, new_a.id, new_b.id}
 
 
+async def test_replaced_jobs_names_what_a_correction_replaces_and_cancels_nothing(track) -> None:
+    sched = _scheduler()
+    old = await _reminder(sched, "Dentist appointment", 5)
+    before = {j.id for j in sched.jobs()}
+    new = await _reminder(sched, "Dentist", 6)
+    found = pkg.replaced_jobs(sched, before, "Actually make it 8.", "Reminder set.", "en")
+    assert [j.id for j in found] == [old.id]
+    assert {j.id for j in sched.jobs()} == {old.id, new.id}
+
+
 @pytest.mark.parametrize(
     "message",
     [

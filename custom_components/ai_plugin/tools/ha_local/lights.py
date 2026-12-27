@@ -18,7 +18,7 @@ from homeassistant.helpers import (
 )
 from homeassistant.util import color as color_util
 
-from .formatting import _s
+from .formatting import _s, not_done, unknown_area
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -369,7 +369,7 @@ class LightToolsMixin:
         when Home Assistant's own intent matched nothing."""
         target = self._area_by_name(area) if area and area.lower() not in _SWEEP_ALL_KEYWORDS else None
         if area and area.lower() not in _SWEEP_ALL_KEYWORDS and target is None:
-            return f"Unknown area {area!r}. Try list_areas."
+            return unknown_area(area, ar.async_get(self._hass))
         ent_reg = er.async_get(self._hass)
         dev_reg = dr.async_get(self._hass)
         ids = []
@@ -388,7 +388,7 @@ class LightToolsMixin:
             ids.append(eid)
         label = target.name if target is not None else "all areas"
         if not ids:
-            return f"No window covering in {label}."
+            return not_done(f"No window covering in {label}.")
         try:
             await self._hass.services.async_call(
                 "cover", "set_cover_position",
@@ -434,12 +434,12 @@ class LightToolsMixin:
 
         if domain not in _ACTION_DOMAINS:
             allowed = ", ".join(sorted(_ACTION_DOMAINS))
-            return f"Domain {domain!r} not supported. Allowed: {allowed}."
+            return not_done(f"Domain {domain!r} not supported. Allowed: {allowed}.")
 
         svc_map = _DOMAIN_SERVICE_MAP[domain]
         if action not in svc_map:
             allowed = " or ".join(svc_map)
-            return f"{domain} does not support {action}. Use {allowed}."
+            return not_done(f"{domain} does not support {action}. Use {allowed}.")
 
         needle = (area or "").strip().lower()
         # When area is empty AND a device_id is provided, default to the
@@ -478,7 +478,7 @@ class LightToolsMixin:
         for name in except_areas or []:
             found = self._area_by_name(name)
             if found is None:
-                return f"Unknown area {name!r} to leave out. Try list_areas."
+                return unknown_area(name, ar.async_get(self._hass))
             skip_ids.add(found.id)
             skip_names.append(found.name)
 
@@ -494,7 +494,7 @@ class LightToolsMixin:
                     target_area = a
                     break
             if target_area is None:
-                return f"Unknown area {area!r}. Try list_areas."
+                return unknown_area(area, area_reg)
 
         ent_reg = er.async_get(self._hass)
         dev_reg = dr.async_get(self._hass)
@@ -540,7 +540,7 @@ class LightToolsMixin:
             scope_label += " except " + ", ".join(skip_names)
         if not ids:
             scope = "exposed " if exposed_only else ""
-            return f"No {scope}{domain} in {scope_label}."
+            return not_done(f"No {scope}{domain} in {scope_label}.")
 
         ids.sort()
         service = svc_map[action]
@@ -615,7 +615,7 @@ class LightToolsMixin:
         if color:
             colour = light_colour(color)
             if colour is None:
-                return (
+                return not_done(
                     f"set_brightness: unknown colour {color!r}. Pass an "
                     "English colour name ('red', 'light blue') or a white "
                     "shade ('warm white', 'neutral white', 'cool white', "
@@ -625,7 +625,7 @@ class LightToolsMixin:
             if command not in ("brighter", "dimmer") and level is None:
                 command = ""
         if command not in ("brighter", "dimmer", "set") and colour is None:
-            return (
+            return not_done(
                 "set_brightness: command must be 'brighter', 'dimmer' or "
                 "'set'."
             )
@@ -633,7 +633,7 @@ class LightToolsMixin:
             command = "set" if level is not None else ""
         if command == "set":
             if level is None:
-                return "set_brightness: 'set' needs level (1-100)."
+                return not_done("set_brightness: 'set' needs level (1-100).")
             level = max(1, min(100, level))
 
         hass = self._hass
@@ -664,7 +664,7 @@ class LightToolsMixin:
                 if needle == eid.lower() or any(needle in n for n in names):
                     ids.append(eid)
             if not ids:
-                return (
+                return not_done(
                     f"No exposed light matches {name!r}. Try search_entities; "
                     "do not set the whole room instead."
                 )
@@ -706,7 +706,7 @@ class LightToolsMixin:
             # the caller's room above, so reaching this empty means a text
             # chat with no room named — refuse rather than sweep the home.
             if not needle and not allow_sweep:
-                return (
+                return not_done(
                     "set_brightness: name a room (area: 'living room'), or "
                     "say 'all' for the whole home."
                 )
@@ -724,7 +724,7 @@ class LightToolsMixin:
                         target_area = a
                         break
                 if target_area is None:
-                    return f"Unknown area {area!r}. Try list_areas."
+                    return unknown_area(area, area_reg)
 
             for eid, entry in ent_reg.entities.items():
                 if not eid.startswith("light."):
@@ -744,7 +744,7 @@ class LightToolsMixin:
             scope_label = "all areas" if sweep_all else target_area.name
             if not ids:
                 scope = "exposed " if exposed_only else ""
-                return f"No {scope}lights in {scope_label}."
+                return not_done(f"No {scope}lights in {scope_label}.")
             # "That left to 40%" ("bed left" misheard) came with no name, and
             # the whole bedroom was set (2026-11-28). When the user's words
             # name some of the room's lights, only those are meant.
@@ -820,13 +820,13 @@ class LightToolsMixin:
 
         if not by_target:
             if no_colour:
-                return (
+                return not_done(
                     f"None of the lights in {scope_label} can show "
                     f"{colour[2]}: {', '.join(no_colour)} cannot change "
                     "colour. Tell the user."
                 )
             if no_dimming:
-                return (
+                return not_done(
                     f"None of the lights in {scope_label} can be dimmed: "
                     f"{', '.join(no_dimming)} can only be switched on or "
                     "off. Tell the user."
@@ -836,7 +836,7 @@ class LightToolsMixin:
                     f"No lights on in {scope_label} to dim "
                     f"({len(skipped_off)} already off)."
                 )
-            return f"No usable lights in {scope_label}."
+            return not_done(f"No usable lights in {scope_label}.")
 
         applied: list[str] = []
         for (target_pct, colour_items), group in by_target.items():

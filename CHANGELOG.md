@@ -4,6 +4,65 @@ All notable changes to AI Plugin are documented in this file.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## v1.7.0
+
+### Fixed
+
+- **Rooms and devices named in another language.** In a home with English names, "Schalte die
+  Kaffeemaschine ein" was given up after one search, and "the light in the garage" switched the
+  garden on when there was no garage. An unknown room now gets the list of real rooms and the
+  instruction not to take a different one; a device not found is searched once more, translated.
+- **"The light is off" when it was not.** Asked for two things at once ("turn the office light
+  off and tell me how warm it is"), the assistant confirmed a switch that had failed. A failed
+  change is now recorded as failed, shown to the model last, and a confirmation of it is replaced.
+- **"I'll play some music for you", and silence.** "Play the music I love. Do you know who I
+  am?" got that answer with no music started: a question in the same sentence made the model
+  answer and forget to act. Such a reply is now noticed before it is spoken, and the music is
+  asked for once more; if that fails too, the assistant says it could not do it.
+- **Music turned down twice.** With Mic to MediaPlayer set to lower its speaker while you talk,
+  both lowered the same speaker, and this plugin turned it back up as soon as you stopped
+  talking, before the answer. A speaker that Mic to MediaPlayer lowers for that satellite is now
+  left to it; every other speaker in the room is still lowered here.
+- **A reminder more than a week away was read out as "this Saturday".** The date now comes before
+  the weekday in what the model reads, so it is said with the date.
+- **"How much longer is the printer running?" got "I can't see that".** It worked when the
+  question was taken as one about a timer, but not when the device was looked up instead. A
+  lookup for such a question now starts with the device's remaining time, if an exposed sensor
+  has it.
+- **Less work on every state change.** Each state change in the home was handed to a worker
+  thread just to see whether an entity had been added or removed, which could also log "Executor
+  shutdown has been called" while Home Assistant stopped. It is now checked directly.
+
+### Changed
+
+- **At the tool call limit the assistant asks whether to go on.** The bracketed "[Note: reached
+  tool call limit …]", which satellites read aloud, is replaced by "I haven't finished yet. Would
+  you like me to keep trying?" (in all seven languages), said last, so *Let the AI decide* reopens
+  the microphone. Once the limit is hit no further tool runs that turn, and an older reminder or
+  alarm that the new one may replace is kept rather than cancelled; the reply says both may go
+  off. A "yes" continues from the conversation history, not from the exact point it stopped.
+  Thanks to Isaac Finnegan (#8).
+- **The tool call limit can be raised to 25** (it was 10; the default stays 10). A higher limit
+  can make replies slower.
+
+### Added
+
+- **"Tell me when the printer is done."** A reminder can wait for a device instead of a time: when
+  it is finished, on or off, open or closed, locked or unlocked, or when a number goes above or
+  below a mark. It is said once on the satellite you asked, sent to your phone, and survives a
+  restart; "Tell Anna when the washer is done" goes to Anna's phone. Only devices exposed to
+  Assist are watched. If none reports the event, the assistant says so instead of promising it,
+  and "I'll let you know when …" with nothing set is replaced by the truth. Listed and cancelled
+  with the other reminders; one never needed lapses after 30 days.
+- **"How does the print look?"** The assistant can take a picture with a camera exposed to Assist
+  and answer from what it sees. It needs a model that can see pictures. A picture is taken only
+  for a question that needs one, goes to your model's server (also when that is in the cloud) and
+  is not kept. Asked about a place no camera shows, it says so. Can be switched off under
+  Configure → Tools.
+- **Tool call limit question** (Advanced option `tool_limit_text`): your own wording for that
+  question. Empty keeps the translated one; your text is used in every language. End it with a
+  question mark so the microphone reopens. (#8)
+
 ## v1.6.2
 
 ### Fixed

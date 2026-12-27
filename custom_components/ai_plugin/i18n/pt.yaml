@@ -43,7 +43,8 @@ templates:
   sweep_room_on: "Pronto, tudo ligado em {area}."
   sweep_room_off: "Pronto, tudo desligado em {area}."
   action_done: "Feito."
-  note_tool_limit:   "[Nota: limite de ferramentas atingido — a resposta pode estar incompleta.]"
+  note_tool_limit:   "Ainda não terminei. Queres que continue a tentar?"
+  note_tool_limit_incomplete: "Ainda não terminei."
   tool_wait:         "Um momento."
 
   time_is:           "São {time}."
@@ -82,6 +83,7 @@ templates:
   schedule_not_changed: "Não alterei nada. Diz-me a nova hora e eu altero."
   schedule_switched_off: "Aqui não consigo definir alarmes nem lembretes, por isso nada foi definido."
   schedule_not_set: "Não consegui definir isso, por isso não há nenhum lembrete."
+  schedule_old_kept: "Um lembrete ou alarme anterior que este pode substituir continua agendado, por isso os dois podem tocar. Diz-me e cancelo o antigo."
   list_not_added: "Não consegui pôr isso na lista, por isso nada foi adicionado."
   list_added: "Coloquei-os na lista {label}."
   music_moved: "A música está agora a tocar em {label}."
@@ -165,6 +167,13 @@ patterns:
   schedule_set_claim:
     - '\b(?:vou\s+(?:te\s+)?lembrar|lembrar-te-ei|te\s+lembrarei|lembrarei)\b'
     - '\b(?:defini|criei|programei|configurei|coloquei)\s+(?:um|o|teu|seu)\s+(?:lembrete|alarme)'
+  # The assistant promising to say when something happens ("I'll let you know when it is done").
+  alert_set_claim:
+    - '\b(?:aviso-te|avisar-te-ei|te\s+aviso|te\s+avisarei|vou\s+(?:te\s+)?avisar(?:-te)?)\b'
+  # A question about how long a device still needs.
+  time_left_question:
+    - '\bquanto\s+tempo\b.*\b(?:falta|resta|ainda)\b'
+    - '^quando\b.*\b(?:termin\w*|acab\w*|pront[oa]s?)\b'
   # A request to put things on a to-do list.
   list_add_request:
     - '\b(?:adiciona|adicione|adicionar|põe|coloca|coloque|anota)\b.*\blistas?\b'
@@ -188,6 +197,9 @@ patterns:
   action_done_claim:
     - '(?:^|[.!?,]\s+)(?:já\s+)?(?:anunciei|movi|adicionei|removi|apaguei|liguei|desliguei|parei|mudei|alterei|criei)\b'
     - '(?:^|[.!?,]\s+)(?:já\s+)?(?:pus|coloquei)\b.*\blistas?\b'
+  # A reply reporting a change without "I". Only checked when the change was tried and failed.
+  change_made_claim:
+    - '(?:^|[.!?]\s+)(?![^.!?]*(?:\b(?:não|nenhuma?|já)\b))[^.!?]*\b(?:est[áa](?:o|ão)?\s+agora|foi|foram)\s+(?:desligad[oa]s?|ligad[oa]s?|apagad[oa]s?|acend?id[oa]s?|fechad[oa]s?|abert[oa]s?|alterad[oa]s?)\b'
   # Music in a second room as well, which the plugin cannot do: "also play in the bathroom".
   second_room:
     - '\b(?:toca|põe|reproduz)\b.*\btamb[ée]m\s+(?:em|no|na|aqui|ali)\b'
@@ -207,6 +219,20 @@ patterns:
   # Correcting who a message is for: not itself a message.
   message_correction:
     - '^(?:não[,\s]+)?não\s+(?:a|para)\b'
+  # A reply saying that music plays or is about to. Checked against whether a music tool ran.
+  music_playing_claim:
+    - '\b(?:vou|estou\s+a)\s+(?:tocar|reproduzir)\b'
+    - '\bestou\s+(?:tocando|reproduzindo)\b'
+    - '\b(?:vou\s+(?:pôr|colocar)|coloquei|pus)\b.*\b(?:música|lista|playlist|canç(?:ão|ões)|rádio|álbum)\b'
+  # Such a reply that only offers it: "tell me a genre and I'll play it".
+  music_playing_offer:
+    - '\b(?:se|quando|diz-me|diga-me)\b'
+  # Playing a game is not playing music.
+  music_is_a_game:
+    - '\b(?:jogos?|jogar|quiz|adivinhas?|xadrez|contigo|comigo)\b'
+  # The words that make a request one for music.
+  music_wanted:
+    - '\b(?:toca[r]?|toque|põe|coloca[r]?|música|canç(?:ão|ões)|ouvir)\b'
   # A reply saying a message went out. "Already sent" stays out: it can be true.
   message_sent_claim:
     - '(?:^|[.!?,]\s+)(?:enviei|mandei)\b'

@@ -10,7 +10,8 @@ they survive a restart, and each one does its own thing when it is due:
 
 A reminder can also wait for a place instead of a time ("when I get home"):
 it comes when the person's location changes to arriving at or leaving that
-zone, once, and lapses unused after PLACE_REMINDER_DAYS.
+zone, once, and lapses unused after PLACE_REMINDER_DAYS. Or for a device ("tell
+me when the printer is done"): it comes when that device's state says so, once.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 import logging
+import time
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -31,6 +33,7 @@ from homeassistant.helpers.storage import Store
 
 from .. import satellite_speech
 from ..i18n import L
+from . import device_watch
 from .when import next_occurrence
 
 _LOGGER = logging.getLogger(__name__)
@@ -87,6 +90,11 @@ class Job:
     # is then only when it lapses.
     place: str | None = None
     on: str | None = None
+    # A device instead of a time: the entity, the event it waits for (see
+    # device_watch.EVENTS) and the mark for "above" and "below".
+    entity_id: str | None = None
+    event: str | None = None
+    value: float | None = None
 
     @property
     def lang(self) -> str:
@@ -95,6 +103,15 @@ class Job:
     @property
     def waits_for_place(self) -> bool:
         return bool(self.place and self.on and self.person_id)
+
+    @property
+    def waits_for_device(self) -> bool:
+        return bool(self.entity_id and self.event)
+
+    @property
+    def waits_for_event(self) -> bool:
+        """No clock time: ``due`` is only when it lapses."""
+        return self.waits_for_place or self.waits_for_device
 
     def to_dict(self) -> dict:
         return {**asdict(self), "due": self.due.astimezone(UTC).isoformat()}
@@ -122,6 +139,12 @@ class Scheduler:
         # The person entities watched for place reminders, and the undo.
         self._place_unsub: Callable[[], None] | None = None
         self._watched: frozenset[str] = frozenset()
+        # The devices watched for "tell me when", the undo, and the alerts
+        # whose event is being checked a moment later.
+        self._device_unsub: Callable[[], None] | None = None
+        self._watched_devices: frozenset[str] = frozenset()
+        self._settling: set[str] = set()
+        self._loaded_at: float | None = None
         self._rings: dict[str, _Ring] = {}
         self._tasks: set[asyncio.Task] = set()
         self._runner: Callable[[Job], Awaitable[str]] | None = None
@@ -146,10 +169,8 @@ class Scheduler:
             except (KeyError, TypeError, ValueError):
                 _LOGGER.warning("AI Plugin scheduler: dropped an unreadable job: %s", raw)
                 continue
-            if job.due <= now and job.waits_for_place:
-                _LOGGER.info(
-                    "AI Plugin scheduler: reminder for a place lapsed unused: %r", job.text
-                )
+            if job.due <= now and job.waits_for_event:
+                _LOGGER.info("AI Plugin scheduler: reminder lapsed unused: %r", job.text)
                 continue
             if job.due <= now:
                 if now - job.due <= _GRACE.get(job.kind, timedelta(0)):
@@ -164,8 +185,11 @@ class Scheduler:
                     continue
             kept.append(job)
         self._jobs = kept
+        self._loaded_at = time.monotonic()
         await self._async_save()
         self._arm()
+        # What happened while Home Assistant was down changes no state now.
+        self._check_devices()
 
     async def _async_save(self) -> None:
         await self._store.async_save({"jobs": [j.to_dict() for j in self._jobs]})
@@ -181,6 +205,11 @@ class Scheduler:
             self._place_unsub()
             self._place_unsub = None
         self._watched = frozenset()
+        if self._device_unsub is not None:
+            self._device_unsub()
+            self._device_unsub = None
+        self._watched_devices = frozenset()
+        self._settling.clear()
         for ring in list(self._rings.values()):
             if ring.task is not None:
                 ring.task.cancel()
@@ -235,6 +264,7 @@ class Scheduler:
                 self._hass, self._async_on_timer, min(j.due for j in self._jobs)
             )
         self._watch_places()
+        self._watch_devices()
         for listener in list(self._listeners):
             try:
                 listener()
@@ -246,12 +276,10 @@ class Scheduler:
         now = self.now()
         due = [j for j in self._jobs if j.due <= now]
         for job in due:
-            if job.waits_for_place:
+            if job.waits_for_event:
                 # Its due is only when it lapses: it never fires by time.
                 self._jobs.remove(job)
-                _LOGGER.info(
-                    "AI Plugin scheduler: reminder for a place lapsed unused: %r", job.text
-                )
+                _LOGGER.info("AI Plugin scheduler: reminder lapsed unused: %r", job.text)
                 continue
             fired = Job(**asdict(job))
             if job.repeat:
@@ -317,6 +345,66 @@ class Scheduler:
             self._start(self._async_fire(Job(**asdict(job))))
         await self._async_save()
         self._arm()
+
+    # ── devices ─────────────────────────────────────────────────────────
+
+    def _watch_devices(self) -> None:
+        """Follow the devices an alert is waiting for, and only them."""
+        devices = frozenset(j.entity_id for j in self._jobs if j.waits_for_device)
+        if devices == self._watched_devices and (self._device_unsub is not None or not devices):
+            return
+        if self._device_unsub is not None:
+            self._device_unsub()
+            self._device_unsub = None
+        self._watched_devices = devices
+        if devices:
+            self._device_unsub = async_track_state_change_event(
+                self._hass, sorted(devices), self._async_on_device_changed
+            )
+
+    async def _async_on_device_changed(self, event) -> None:
+        data = getattr(event, "data", None) or {}
+        self._check_devices(data.get("entity_id"), data.get("new_state"))
+
+    def _check_devices(self, entity_id: str | None = None, state=None) -> None:
+        """Start every alert whose event is there now. An alert is only set
+        while its event is not, so any later state that shows it counts, also
+        the first one after a restart or a lost connection."""
+        for job in list(self._jobs):
+            if not job.waits_for_device or job.id in self._settling:
+                continue
+            if entity_id is not None and job.entity_id != entity_id:
+                continue
+            now = state if entity_id is not None else self._hass.states.get(job.entity_id)
+            if device_watch.has_happened(now, job.event, job.value):
+                self._settling.add(job.id)
+                self._start(self._async_device_alert(job))
+
+    async def _async_device_alert(self, job: Job) -> None:
+        """Deliver one alert, once its event has held for a moment."""
+        try:
+            settle = device_watch.settle_seconds(job.event)
+            wait = settle
+            if self._loaded_at is not None:
+                # Just after a restart the satellites are not back yet.
+                wait = max(wait, AFTER_RESTART_S - (time.monotonic() - self._loaded_at))
+            if wait > 0:
+                await asyncio.sleep(wait)
+            if job not in self._jobs:
+                return  # Cancelled meanwhile.
+            if settle and not device_watch.has_happened(
+                self._hass.states.get(job.entity_id), job.event, job.value
+            ):
+                return  # It was only for a moment: keep waiting.
+            self._jobs.remove(job)
+            _LOGGER.info(
+                "AI Plugin scheduler: %s is %s, telling: %r", job.entity_id, job.event, job.text
+            )
+            await self._async_save()
+            self._arm()
+            await self._async_fire(job)
+        finally:
+            self._settling.discard(job.id)
 
     def _start(self, coro) -> asyncio.Task:
         task = asyncio.ensure_future(coro)
@@ -421,8 +509,10 @@ class Scheduler:
     async def _async_remind(self, job: Job) -> None:
         spoken = None
         if job.device_id:
+            # An alert is a sentence of its own: "The printer is done."
+            key = "scheduled_say" if job.waits_for_device else "reminder_due"
             spoken = await satellite_speech.async_announce(
-                self._hass, job.device_id, "reminder_due", job.lang, label=job.text
+                self._hass, job.device_id, key, job.lang, label=job.text
             )
         pushed = await self._async_tell_phone(job, job.text)
         if spoken is None and not pushed:

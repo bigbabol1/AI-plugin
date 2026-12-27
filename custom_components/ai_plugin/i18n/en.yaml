@@ -43,7 +43,8 @@ templates:
   sweep_room_on: "OK, the {label} in {area} are on."
   sweep_room_off: "OK, the {label} in {area} are off."
   action_done: "Done."
-  note_tool_limit:   "[Note: reached tool call limit — response may be incomplete.]"
+  note_tool_limit:   "I haven't finished yet. Would you like me to keep trying?"
+  note_tool_limit_incomplete: "I haven't finished yet."
   tool_wait:         "One second."
 
   time_is:           "It is {time}."
@@ -82,6 +83,7 @@ templates:
   schedule_not_changed: "I haven't changed anything. Tell me the new time and I'll set it."
   schedule_switched_off: "I can't set alarms or reminders here, so nothing was set."
   schedule_not_set: "I couldn't set that, so there is no reminder."
+  schedule_old_kept: "An earlier reminder or alarm that this one may replace is still scheduled, so both could go off. Tell me and I'll cancel the old one."
   list_not_added: "I couldn't put that on the list, so nothing was added."
   list_added: "I've put them on the {label} list."
   music_moved: "Moved the music to {label}."
@@ -184,6 +186,14 @@ patterns:
   schedule_set_claim:
     - '\bI(?:''ll|’ll| will| am going to|''m going to|’m going to)\s+remind\b'
     - '\bI(?:''ve|’ve| have)\s+(?:set|created|added|scheduled|made)\s+(?:a|an|the|your)\s+(?:\w+\s+)?(?:reminder|alarm)s?\b'
+  # The assistant promising to say when something happens ("I'll let you know when it is done").
+  alert_set_claim:
+    - '\bI(?:''ll|’ll| will| am going to|''m going to|’m going to)\s+(?:let\s+(?:you|\w+)\s+know|tell\s+(?:you|\w+)|notify\s+(?:you|\w+)|alert\s+(?:you|\w+))\s+(?:when|once|as\s+soon\s+as|if)\b'
+  # A question about how long a device still needs.
+  time_left_question:
+    - '\bhow\s+(?:much\s+)?(?:long|longer|more\s+time|time)\b.*\b(?:left|remain\w*|longer|still|until|before|take|run(?:ning)?|going|need)\b'
+    - '\b(?:time|minutes|hours)\s+(?:is\s+|are\s+)?(?:left|remaining)\b'
+    - '\bwhen\s+(?:will|is|does)\b.*\b(?:done|finish\w*|ready|complete\w*|over)\b'
   # A request to put things on a to-do list.
   list_add_request:
     - '\b(?:add|adds|put|puts|write|place)\b.*\b(?:lists?|to-?do)\b'
@@ -209,6 +219,10 @@ patterns:
   action_done_claim:
     - '(?:^|[.!?,]\s+)i(?:[\x27’]ve|\s+have)?\s+(?:just\s+|now\s+|already\s+)?(?:broadcast(?:ed)?|announced|moved|added|removed|deleted|turned|switched|dimmed|paused|stopped|started|played|changed|completed|cancell?ed|created)\b'
     - '(?:^|[.!?,]\s+)i(?:[\x27’]ve|\s+have)?\s+(?:just\s+|now\s+|already\s+)?put\b.*\b(?:lists?|to-?do)\b'
+  # A reply reporting a change without "I". Only checked when the change was tried and failed.
+  change_made_claim:
+    - '(?:^|[.!?]\s+)(?![^.!?]*(?:\b(?:not|no|already|couldn|wasn|weren|isn|aren)\b))[^.!?]*\b(?:has|have|was|were|is|are)\s+(?:now\s+|just\s+)*(?:been\s+)?(?:turned|switched|dimmed|closed|opened|set\s+to|changed)\b'
+    - '(?:^|[.!?]\s+)(?![^.!?]*(?:\b(?:not|no|already)\b))[^.!?]*\b(?:is|are)\s+now\s+(?:off|on|closed|open)\b'
   # Music in a second room as well, which the plugin cannot do: "also play in the bathroom".
   second_room:
     - '\balso\s+play\b.*\b(?:in|on\s+the|here|there)\b'
@@ -231,6 +245,21 @@ patterns:
   message_correction:
     - '^(?:no[,\s]+)?not\s+to\b'
     - '\bthe\s+other\s+(?:one|person)\b'
+  # A reply saying that music plays or is about to. Checked against whether a music tool ran.
+  music_playing_claim:
+    - '\bi(?:[\x27’]ll|\s+will|[\x27’]m\s+going\s+to|\s+am\s+going\s+to)\s+(?:now\s+|just\s+)?(?:play|start\s+playing)\b'
+    - '\bi(?:[\x27’]m|\s+am)\s+(?:now\s+)?playing\b'
+    - '\bi(?:[\x27’]ve|\s+have)\s+(?:just\s+|now\s+)?started\s+playing\b'
+    - '\bi(?:[\x27’]ll|\s+will|[\x27’]m|\s+am|[\x27’]ve|\s+have)\s+(?:now\s+|just\s+|going\s+to\s+)?(?:put(?:ting)?\s+on|start(?:ed|ing)?)\b.*\b(?:music|songs?|playlists?|tracks?|albums?|radio|mix|tunes?|jazz|pop|rock)\b'
+  # Such a reply that only offers it: "tell me a genre and I'll play it".
+  music_playing_offer:
+    - '\b(?:if|once|as\s+soon\s+as|tell\s+me|let\s+me\s+know)\b'
+  # Playing a game is not playing music.
+  music_is_a_game:
+    - '\b(?:games?|quiz|riddles?|chess|hangman|with\s+(?:you|me|us))\b'
+  # The words that make a request one for music.
+  music_wanted:
+    - '\b(?:play|put\s+on|start|music|songs?|listen)\b'
   # A reply saying a message went out. "Already sent" stays out: it can be true.
   message_sent_claim:
     - '(?:^|[.!?,]\s+)i(?:[\x27’]ve|\s+have)?\s+(?:just\s+|now\s+)?(?:sent|texted|forwarded|passed)\b'

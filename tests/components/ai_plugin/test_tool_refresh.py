@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from custom_components.ai_plugin import _refresh_tools_on_entity_changes
 
@@ -51,6 +51,18 @@ def test_an_ordinary_state_change_does_not() -> None:
     _hass, on_state, timers = _setup()
     on_state(_event(object(), object()))
     assert timers == []
+
+
+def test_the_listener_runs_in_the_event_loop() -> None:
+    """Unmarked, Home Assistant hands every state change to a worker thread,
+    which must not touch the loop's timers."""
+    marked = []
+    with patch(
+        "custom_components.ai_plugin.callback",
+        side_effect=lambda func: marked.append(func) or func,
+    ):
+        _hass, on_state, _timers = _setup()
+    assert marked == [on_state]
 
 
 async def test_the_tools_are_read_again_once_home_assistant_has_started() -> None:

@@ -423,3 +423,12 @@ async def test_line_is_spoken_in_the_pipeline_language(speech, monkeypatch) -> N
     monkeypatch.setattr(satellite_speech, "mic2mp_for", lambda h, s: SimpleNamespace())
     await satellite_speech.async_say(speech, "dev", "tool_wait")
     assert said == ["Einen Moment."]
+
+
+def test_tool_limit_text_option_is_cleaned() -> None:
+    from custom_components.ai_plugin.option_values import tool_limit_text
+
+    assert tool_limit_text({}) is None
+    assert tool_limit_text({"tool_limit_text": "   "}) is None
+    assert tool_limit_text({"tool_limit_text": 5}) is None
+    assert tool_limit_text({"tool_limit_text": " Keep  going? "}) == "Keep going?"

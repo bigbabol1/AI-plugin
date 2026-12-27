@@ -36,6 +36,23 @@ class ToolResult(str):
         return obj
 
 
+class Picture(ToolResult):
+    """A tool result with a picture for the model to see in this turn.
+
+    ``image`` is (content type, base64). ``kept`` is what the conversation
+    holds in its place: a picture is not stored and not sent twice.
+    """
+
+    image: tuple[str, str]
+    kept: str
+
+    def __new__(cls, text: str, image: tuple[str, str], kept: str) -> Picture:
+        obj = super().__new__(cls, text, True)
+        obj.image = image
+        obj.kept = kept
+        return obj
+
+
 def tool_ok(result: object) -> bool:
     """Whether ``result`` (a ToolResult or plain text) worked."""
     return result.ok if isinstance(result, ToolResult) else result_ok(result)
@@ -44,15 +61,55 @@ def tool_ok(result: object) -> bool:
 # The key a tool-result message carries its outcome under. It is ours, not
 # the API's: _wire_messages takes it out before a request goes to a server.
 OK_KEY = "_ok"
+# The picture of a tool-result message, as (content type, base64).
+IMAGE_KEY = "_image"
+_OWN_KEYS = frozenset({OK_KEY, IMAGE_KEY})
+PICTURE_REFUSED = (
+    "[The model this assistant runs on could not read the picture. Tell the user.]"
+)
 
 
 def wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """``messages`` as a model server may see them: without our own keys."""
     return [
-        {k: v for k, v in m.items() if k != OK_KEY} if OK_KEY in m else m
+        {k: v for k, v in m.items() if k not in _OWN_KEYS}
+        if not _OWN_KEYS.isdisjoint(m) else m
         for m in messages
     ]
 
+
+def add_tool_result(
+    messages: list[dict[str, Any]],
+    history: list[dict[str, Any]],
+    message: dict[str, Any],
+    result: object,
+) -> None:
+    """Append a tool-result message to the turn and to what is kept of it."""
+    if not isinstance(result, Picture):
+        messages.append(message)
+        history.append(message)
+        return
+    messages.append({**message, IMAGE_KEY: result.image})
+    history.append({**message, "content": result.kept})
+
+
+def drop_pictures(
+    messages: list[dict[str, Any]], history: list[dict[str, Any]]
+) -> bool:
+    """Replace every picture by a refusal, for a server that did not take
+    it. False when there was none."""
+    dropped: set[Any] = set()
+    for i, m in enumerate(messages):
+        if IMAGE_KEY in m:
+            messages[i] = {
+                **{k: v for k, v in m.items() if k != IMAGE_KEY},
+                "content": PICTURE_REFUSED, OK_KEY: False,
+            }
+            dropped.add(m.get("tool_call_id"))
+    for i, m in enumerate(history):
+        if m.get("role") == "tool" and m.get("tool_call_id") in dropped:
+            history[i] = {**m, "content": PICTURE_REFUSED, OK_KEY: False}
+    return bool(dropped)
 
 
 @dataclass

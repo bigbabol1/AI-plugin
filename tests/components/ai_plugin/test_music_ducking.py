@@ -180,6 +180,33 @@ def test_the_speaker_mic_to_mediaplayer_routes_to_counts_in_any_room() -> None:
         assert ducking.room_players(hass, SAT) == [SPEAKER]
 
 
+def test_a_speaker_mic_to_mediaplayer_turns_down_itself_is_left_to_it() -> None:
+    """Both lowering one speaker fight: this one restores it when listening
+    ends, while Mic to MediaPlayer holds it low until the reply."""
+    hass = _hass(hobby=_state(), cast=_state())
+    routed = SimpleNamespace(media_player_entity_id=SPEAKER, _ducker=object())
+    a, b = _registries(_entry("media_player.cast", "d1", "hobby"))
+    with a, b, patch.object(ducking, "mic2mp_for", return_value=routed):
+        assert ducking.room_players(hass, SAT) == ["media_player.cast"]
+
+
+def test_a_speaker_mic_to_mediaplayer_does_not_turn_down_still_counts() -> None:
+    hass = _hass(hobby=_state())
+    routed = SimpleNamespace(media_player_entity_id=SPEAKER, _ducker=None)
+    a, b = _registries(_entry(SPEAKER, "d1", "hobby"))
+    with a, b, patch.object(ducking, "mic2mp_for", return_value=routed):
+        assert ducking.room_players(hass, SAT) == [SPEAKER]
+
+
+def test_another_satellite_in_the_room_still_lowers_that_speaker() -> None:
+    """Mic to MediaPlayer lowers it only for the satellites it routes there
+    with lowering on; for any other one this does it."""
+    hass = _hass(hobby=_state())
+    a, b = _registries(_entry(SPEAKER, "d1", "hobby"))
+    with a, b, patch.object(ducking, "mic2mp_for", return_value=None):
+        assert ducking.room_players(hass, SAT) == [SPEAKER]
+
+
 def test_nothing_playing_means_nothing_to_lower() -> None:
     hass = _hass(own=_state(state="idle"))
     a, b = _registries(_entry("media_player.own", "sat-device"))

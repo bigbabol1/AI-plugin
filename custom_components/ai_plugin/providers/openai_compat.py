@@ -33,7 +33,7 @@ from ..exceptions import (
     OrchestratorError,
     WarmUpRefused,
 )
-from . import ChatResponse, normalize_tool_calls, wire_messages
+from . import IMAGE_KEY, ChatResponse, normalize_tool_calls, wire_messages
 from .base import AbstractProvider
 
 _LOGGER = logging.getLogger(__name__)
@@ -488,7 +488,7 @@ class OpenAICompatProvider(AbstractProvider):
         the same model, tools and settings."""
         payload: dict[str, Any] = {
             "model": self._model,
-            "messages": wire_messages(messages),
+            "messages": self._messages_for_openai(messages),
         }
         if tools:
             payload["tools"] = tools
@@ -548,6 +548,47 @@ class OpenAICompatProvider(AbstractProvider):
             raise OrchestratorError(f"HTTP error: {exc}") from exc
 
     @staticmethod
+    def _messages_for_openai(
+        messages: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """The API has no pictures in tool results, so they follow in a user
+        message, after the last of the results: those must stay together."""
+        if not any(IMAGE_KEY in m for m in messages):
+            return wire_messages(messages)
+        out: list[dict[str, Any]] = []
+        pictures: list[dict[str, Any]] = []
+
+        def flush() -> None:
+            if pictures:
+                out.append({"role": "user", "content": [
+                    {"type": "text", "text": "The picture the camera took:"}, *pictures,
+                ]})
+                pictures.clear()
+
+        for msg, wire in zip(messages, wire_messages(messages), strict=True):
+            if msg.get("role") != "tool":
+                flush()
+            out.append(wire)
+            if IMAGE_KEY in msg:
+                kind, data = msg[IMAGE_KEY]
+                pictures.append({
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{kind};base64,{data}"},
+                })
+        flush()
+        return out
+
+    async def async_sees_pictures(self) -> bool | None:
+        """Whether the model can see pictures; None when the server does not
+        say (only Ollama does)."""
+        if not await self._detect_ollama():
+            return None
+        capabilities = model_capabilities(
+            await async_show_model(self._base_url, self._model, self._api_key)
+        )
+        return None if capabilities is None else "vision" in capabilities
+
+    @staticmethod
     def _messages_for_ollama(
         messages: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
@@ -558,7 +599,9 @@ class OpenAICompatProvider(AbstractProvider):
         like object, but can't find closing '}' symbol") on a string.
         """
         adapted: list[dict[str, Any]] = []
-        for msg in wire_messages(messages):
+        for own, msg in zip(messages, wire_messages(messages), strict=True):
+            if IMAGE_KEY in own:
+                msg = {**msg, "images": [own[IMAGE_KEY][1]]}
             tcs = msg.get("tool_calls")
             if not tcs:
                 adapted.append(msg)

@@ -128,7 +128,7 @@ def test_a_daily_alarm_keeps_its_wall_clock_across_the_clock_change() -> None:
         (datetime(2026, 11, 1, 18, 0, tzinfo=TZ), "today at 18:00"),
         (datetime(2026, 11, 2, 7, 0, tzinfo=TZ), "tomorrow (Monday) at 07:00"),
         (datetime(2026, 11, 6, 10, 0, tzinfo=TZ), "Friday at 10:00"),
-        (datetime(2026, 12, 24, 9, 0, tzinfo=TZ), "Thursday 2026-12-24 at 09:00"),
+        (datetime(2026, 12, 24, 9, 0, tzinfo=TZ), "24 December 2026 (Thursday) at 09:00"),
     ],
 )
 def test_describe(moment, text) -> None:

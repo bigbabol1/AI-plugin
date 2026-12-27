@@ -15,7 +15,7 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from .formatting import _s
+from .formatting import _s, not_done, unknown_area
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -99,7 +99,7 @@ class ClimateToolsMixin:
             and (not exposed_only or self._is_exposed(eid))
         ]
         if not climates:
-            return "No exposed thermostat in this home."
+            return not_done("No exposed thermostat in this home.")
 
         if name:
             needle = name.strip().lower()
@@ -121,7 +121,7 @@ class ClimateToolsMixin:
             if not targets and len(climates) == 1:
                 targets = climates
             if not targets:
-                return f"No exposed thermostat matches {name!r}. Try search_entities."
+                return not_done(f"No exposed thermostat matches {name!r}. Try search_entities.")
         elif area:
             needle = area.strip().lower()
             target_area = next(
@@ -133,14 +133,14 @@ class ClimateToolsMixin:
                 None,
             )
             if target_area is None:
-                return f"Unknown area {area!r}. Try list_areas."
+                return unknown_area(area, area_reg)
             targets = [e for e in climates if _area_id(e) == target_area.id]
             # The model often passes the caller's room as the area; with
             # one thermostat in the home that is still the heating meant.
             if not targets and len(climates) == 1:
                 targets = climates
             if not targets:
-                return f"No exposed thermostat in {target_area.name}."
+                return not_done(f"No exposed thermostat in {target_area.name}.")
         else:
             # "The heating" means the caller's room when it has a
             # thermostat, else the home's only one. Several thermostats
@@ -153,7 +153,7 @@ class ClimateToolsMixin:
             if not targets:
                 if len(climates) > 1:
                     names = ", ".join(sorted(e.entity_id for e in climates))
-                    return (
+                    return not_done(
                         f"Several thermostats ({names}). Ask the user which "
                         "one, then pass name or area."
                     )

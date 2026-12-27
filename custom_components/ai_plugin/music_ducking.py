@@ -63,9 +63,12 @@ def room_players(hass, satellite_entity_id: str) -> list[str]:
 
     candidates: set[str] = set()
     own: set[str] = set()
+    left_to_mic2mp: set[str] = set()
     routed = mic2mp_for(hass, satellite_entity_id)
     if routed is not None:
         candidates.add(routed.media_player_entity_id)
+        if _mic2mp_ducks(routed):
+            left_to_mic2mp.add(routed.media_player_entity_id)
     satellite = ent_reg.async_get(satellite_entity_id)
     if satellite is not None:
         area = _area(satellite)
@@ -77,7 +80,7 @@ def room_players(hass, satellite_entity_id: str) -> list[str]:
                 if entry.device_id == satellite.device_id:
                     own.add(entry.entity_id)
     playing = []
-    for entity_id in sorted(candidates):
+    for entity_id in sorted(candidates - left_to_mic2mp):
         state = hass.states.get(entity_id)
         if (
             state is not None
@@ -88,6 +91,18 @@ def room_players(hass, satellite_entity_id: str) -> list[str]:
         ):
             playing.append(entity_id)
     return playing
+
+
+def _mic2mp_ducks(routed) -> bool:
+    """True when Mic to MediaPlayer turns its speaker down for this satellite
+    itself. It holds the volume low until the reply and brings it back at the
+    end of the turn; lowering it here as well would bring it back as soon as
+    the satellite stops listening, and could save the lowered volume as the
+    one to return to."""
+    try:
+        return getattr(routed, "_ducker", None) is not None
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _just_started(state) -> bool:

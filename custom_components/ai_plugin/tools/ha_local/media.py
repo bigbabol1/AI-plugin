@@ -16,7 +16,7 @@ from homeassistant.helpers import (
 
 
 from ...voice_id import NAME_MATCH_LEAD, NAME_MATCH_MIN
-from .formatting import _s
+from .formatting import _s, not_done
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -218,12 +218,12 @@ class MediaToolsMixin:
             # play music on one speaker at a time" (2026-11-18).
             entity_id = self._music_player_named(area, exposed_only)
             if entity_id is None:
-                return f"Unknown area or speaker {area!r}. Try list_areas."
+                return not_done(f"Unknown area or speaker {area!r}. Try list_areas.")
         else:
             entity_id = self._music_player_in_area(target_area, exposed_only)
             if entity_id is None:
                 scope = "exposed " if exposed_only else ""
-                return f"No {scope}media_player in {target_area.name}."
+                return not_done(f"No {scope}media_player in {target_area.name}.")
 
         title = query
         stations: list[dict] = []
@@ -642,7 +642,7 @@ class MediaToolsMixin:
             return self._media_status(area, exposed_only)
         if command not in _MEDIA_COMMAND_SERVICES:
             allowed = ", ".join(sorted([*_MEDIA_COMMAND_SERVICES, "status"]))
-            return f"Unknown media command {command!r}. Use: {allowed}."
+            return not_done(f"Unknown media command {command!r}. Use: {allowed}.")
 
         data: dict[str, Any] = {}
         if command in ("mute", "unmute"):
@@ -679,7 +679,7 @@ class MediaToolsMixin:
         if not named and area and self._resolve_area(area) is None:
             named = self._media_players_named(area, exposed_only)
             if not named:
-                return f"Unknown area {area!r}. Try list_areas."
+                return not_done(f"Unknown area {area!r}. Try list_areas.")
 
         if named:
             target_ids = sorted(named)
@@ -688,7 +688,7 @@ class MediaToolsMixin:
             candidates = self._media_players_in_area(target_area, exposed_only)
             if not candidates:
                 scope = "exposed " if exposed_only else ""
-                return f"No {scope}media_player in {target_area.name}."
+                return not_done(f"No {scope}media_player in {target_area.name}.")
             active = [
                 eid
                 for eid in candidates
@@ -761,7 +761,7 @@ class MediaToolsMixin:
         if area:
             target_area = self._resolve_area(area)
             if target_area is None:
-                return f"Unknown area {area!r}. Try list_areas."
+                return not_done(f"Unknown area {area!r}. Try list_areas.")
             candidates = self._media_players_in_area(target_area, exposed_only)
         else:
             ent_reg = er.async_get(self._hass)

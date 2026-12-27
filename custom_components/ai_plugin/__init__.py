@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 
 import logging
 
@@ -255,6 +255,7 @@ def _refresh_tools_on_entity_changes(
             pending.cancel()
         pending = hass.loop.call_later(_TOOL_REFRESH_DELAY_S, _refresh)
 
+    @callback  # without it every state change goes through a worker thread
     def _entity_added_or_removed(event) -> None:
         data = event.data
         if data.get("old_state") is None or data.get("new_state") is None:

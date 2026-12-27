@@ -260,6 +260,55 @@ def claims_action_done(reply: str) -> bool:
         for rx in L.pattern_list("action_done_claim", code)
     )
 
+def claims_change_made(reply: str) -> bool:
+    """True when a reply reports a change without saying "I": "Das Licht im Büro
+    wurde ausgeschaltet", "The lights are now off". It can also be true from
+    history or a look-up, so it only counts after a change that failed."""
+    lowered = (reply or "").strip().lower()
+    return claims_action_done(reply) or any(
+        rx.search(lowered)
+        for code in SUPPORTED_LANGS
+        for rx in L.pattern_list("change_made_claim", code)
+    )
+
+def claims_music_playing(reply: str) -> bool:
+    """True when a reply says music plays or is about to: "I'll play some jazz".
+    An offer ("tell me a genre and I'll play it") or a game is not such a claim."""
+    for sentence in re.split(r"(?<=[.!?])\s+", (reply or "").strip().lower()):
+        for code in SUPPORTED_LANGS:
+            if any(rx.search(sentence) for rx in L.pattern_list("music_playing_claim", code)):
+                if not sentence.endswith("?") and not any(
+                    rx.search(sentence)
+                    for key in ("music_playing_offer", "music_is_a_game")
+                    for rx in L.pattern_list(key, code)
+                ):
+                    return True
+    return False
+
+def promises_music_in_vain(message: str, reply: str, tool_msgs: list[dict], *, answer: bool) -> bool:
+    """True when music was asked for, the reply says it plays, and no tool ran.
+
+    "Play the music I love. Do you know who I am? Play the music I like." got "I
+    recognize you as ..., and I'll play some electronic and pop music for you" and
+    silence, 10 of 10 in replay; the question in it kept the command retry away
+    (2026-12-20). ``answer`` is True when the turn answers the assistant's own
+    question, which names no music verb: "Something I like."
+    """
+    if _any_actuator_call(tool_msgs) or (reply or "").rstrip().endswith("?"):
+        return False
+    lowered = (message or "").lower()
+
+    def says(key: str) -> bool:
+        return any(
+            rx.search(lowered) for code in SUPPORTED_LANGS for rx in L.pattern_list(key, code)
+        )
+
+    return (
+        (answer or says("music_wanted"))
+        and not says("music_is_a_game")
+        and claims_music_playing(reply)
+    )
+
 def _no_write_landed(tool_msgs: list[dict]) -> bool:
     """True when no tool ran, or when every write that ran failed.
 
@@ -284,9 +333,16 @@ def _claims_undone_action(message: str, reply: str, tool_msgs: list[dict]) -> bo
     "I have moved the music" with no move, and "I've removed eggs" with the list
     unchanged, were both said on real satellites (2026-11-07 and 2026-11-08).
     """
+    if not _no_write_landed(tool_msgs):
+        return False
+    if tool_msgs:
+        # Every change that was tried failed, so the request was no mere
+        # question, whatever words it holds: "Mach im Büro das Licht aus und
+        # sag mir, wie warm es draußen ist" (replay, 2026-12-20).
+        return claims_change_made(reply)
     if "?" in (message or "") or _QUESTION_INTENT_RE.search(message or ""):
         return False
-    return _no_write_landed(tool_msgs) and claims_action_done(reply)
+    return claims_action_done(reply)
 
 def asks_to_add_to_list(message: str) -> bool:
     """True when the user asked to put something on a to-do list. A question

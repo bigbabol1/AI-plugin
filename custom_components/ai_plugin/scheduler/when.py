@@ -202,4 +202,6 @@ def describe(moment: datetime, now: datetime) -> str:
         return f"tomorrow ({weekday}) at {clock}"
     if 1 < days < 7:
         return f"{weekday} at {clock}"
-    return f"{weekday} {moment.date().isoformat()} at {clock}"
+    # Date first: from "Saturday 2027-01-02" the model kept the weekday only, and
+    # a reminder nine days off was read out as "this Saturday" (2026-12-24).
+    return f"{moment.day} {moment.strftime('%B %Y')} ({weekday}) at {clock}"

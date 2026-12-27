@@ -226,6 +226,24 @@ def test_advanced_form_defaults() -> None:
     assert keys["voice_prompt_refresh_seconds"].default() == 600
     # The wording has no default, so clearing the field clears the option.
     assert keys["wait_line_text"].description == {"suggested_value": ""}
+    assert keys["tool_limit_text"].description == {"suggested_value": ""}
+    # The default stays 10; only the highest choice grew.
+    assert keys["max_tool_iterations"].default() == 10
+
+
+def test_tool_call_limit_can_be_set_up_to_25() -> None:
+    from .test_memory_option import _load_schemas
+
+    module = _load_schemas()
+    selector = module.selector
+    selector.NumberSelectorConfig.reset_mock()
+    keys = {str(k): k for k in module._advanced_schema({"max_tool_iterations": 25}, MagicMock()).schema}
+    assert keys["max_tool_iterations"].default() == 25
+    # The form's number box for the limit runs 1..25.
+    assert any(
+        call.kwargs.get("min") == 1 and call.kwargs.get("max") == 25
+        for call in selector.NumberSelectorConfig.call_args_list
+    )
 
 
 def test_advanced_form_shows_saved_values() -> None:
@@ -233,12 +251,14 @@ def test_advanced_form_shows_saved_values() -> None:
         {
             "wait_line_delay": 0,
             "wait_line_text": "Hang on.",
+            "tool_limit_text": "Keep going?",
             "voice_prompt_refresh_enabled": True,
             "voice_prompt_refresh_seconds": 240,
         }
     )
     assert keys["wait_line_delay"].default() == 0
     assert keys["wait_line_text"].description == {"suggested_value": "Hang on."}
+    assert keys["tool_limit_text"].description == {"suggested_value": "Keep going?"}
     assert keys["voice_prompt_refresh_enabled"].default() is True
     assert keys["voice_prompt_refresh_seconds"].default() == 240
 
@@ -248,6 +268,8 @@ def test_cleared_wording_is_removed_from_the_options() -> None:
 
     merged = merge_advanced_options({"wait_line_text": "Hang on."}, {"wait_line_delay": 2})
     assert "wait_line_text" not in merged
+    merged = merge_advanced_options({"tool_limit_text": "Keep going?"}, {"wait_line_delay": 2})
+    assert "tool_limit_text" not in merged
 
 
 @pytest.mark.parametrize("name", ["strings.json", "translations/en.json"])
@@ -262,6 +284,7 @@ def test_new_fields_have_labels(name) -> None:
     for field in (
         "wait_line_delay",
         "wait_line_text",
+        "tool_limit_text",
         "voice_prompt_refresh_enabled",
         "voice_prompt_refresh_seconds",
     ):

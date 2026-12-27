@@ -68,6 +68,7 @@
           "follow_up_delay": "Quiet gap before listening again (seconds)",
           "enable_thinking": "Enable model reasoning (chain-of-thought)",
           "max_tool_iterations": "Tool call limit",
+          "tool_limit_text": "Tool call limit question",
           "self_echo_filter": "Ignore the satellite hearing its own reply",
           "offline_fallback": "Use Home Assistant Assist when the model server is down",
           "show_panel": "Show AI Plugin in the sidebar",
@@ -97,7 +98,8 @@
           "continue_conversation": "Reopen the microphone after a reply so you can answer without the wake word. Let the AI decide: only when the reply asks something.",
           "follow_up_delay": "For satellites that play replies on another speaker: seconds to wait after the reply has finished before the microphone reopens. 0 = the satellite decides; 1 is a good start.",
           "enable_thinking": "Let reasoning models think before they answer. Slower. The reasoning is never shown in the reply.",
-          "max_tool_iterations": "Maximum tool uses per response (default: 10).",
+          "max_tool_iterations": "Maximum tool uses per response (default: 10, up to 25). A higher limit can make responses slower.",
+          "tool_limit_text": "Said after the partial answer at the tool call limit. Leave empty to use the translated default (English: \"I haven't finished yet. Would you like me to keep trying?\"). Custom text applies to all languages. End with a question mark so \"Let the AI decide\" reopens the microphone.",
           "self_echo_filter": "For satellites that play replies on another speaker: ignore turns that repeat the reply just spoken. Mostly needed when the quiet gap is 0.",
           "offline_fallback": "If the model server can't be reached, Home Assistant's built-in Assist takes the turn, so lights and timers still work.",
           "show_panel": "Adds an AI Plugin page to the admin sidebar: status, recent turns, settings, voice recognition, memory and diary.",
@@ -206,6 +208,7 @@
           "follow_up_delay": "Quiet gap before listening again (seconds)",
           "enable_thinking": "Enable model reasoning (chain-of-thought)",
           "max_tool_iterations": "Tool call limit",
+          "tool_limit_text": "Tool call limit question",
           "self_echo_filter": "Ignore the satellite hearing its own reply",
           "offline_fallback": "Use Home Assistant Assist when the model server is down",
           "show_panel": "Show AI Plugin in the sidebar",
@@ -235,7 +238,8 @@
           "continue_conversation": "Reopen the microphone after a reply so you can answer without the wake word. Let the AI decide: only when the reply asks something.",
           "follow_up_delay": "For satellites that play replies on another speaker: seconds to wait after the reply has finished before the microphone reopens. 0 = the satellite decides; 1 is a good start.",
           "enable_thinking": "Let reasoning models think before they answer. Slower. The reasoning is never shown in the reply.",
-          "max_tool_iterations": "Maximum tool uses per response (default: 10).",
+          "max_tool_iterations": "Maximum tool uses per response (default: 10, up to 25). A higher limit can make responses slower.",
+          "tool_limit_text": "Said after the partial answer at the tool call limit. Leave empty to use the translated default (English: \"I haven't finished yet. Would you like me to keep trying?\"). Custom text applies to all languages. End with a question mark so \"Let the AI decide\" reopens the microphone.",
           "self_echo_filter": "For satellites that play replies on another speaker: ignore turns that repeat the reply just spoken. Mostly needed when the quiet gap is 0.",
           "offline_fallback": "If the model server can't be reached, Home Assistant's built-in Assist takes the turn, so lights and timers still work.",
           "show_panel": "Adds an AI Plugin page to the admin sidebar: status, recent turns, settings, voice recognition, memory and diary.",
@@ -420,7 +424,8 @@
           "tool_broadcast": "Announcements",
           "tool_move_music": "Move music to another room",
           "tool_find_phone": "Find my phone",
-          "tool_lists": "New lists"
+          "tool_lists": "New lists",
+          "tool_camera": "Look through a camera"
         },
         "data_description": {
           "tool_timers": "\"Set a timer for 10 minutes\": a voice timer on the satellite, with pause, add time and \"how long left\".",
@@ -430,7 +435,8 @@
           "tool_broadcast": "\"Announce that dinner is ready\" on the satellites in all other rooms. Off leaves the request to your own script.",
           "tool_move_music": "\"Move the music to the bedroom\". Needs Music Assistant.",
           "tool_find_phone": "\"Where is my phone?\" rings the phone of the person asking.",
-          "tool_lists": "\"Make a hardware store list with screws\" creates a new to-do list, exposed to Assist, with the items on it. Lists are never deleted by voice."
+          "tool_lists": "\"Make a hardware store list with screws\" creates a new to-do list, exposed to Assist, with the items on it. Lists are never deleted by voice.",
+          "tool_camera": "\"How does the print look?\" takes one picture with a camera exposed to Assist and answers from it. The picture goes to your model's server, also when that is in the cloud, and is not kept here. Needs a model that can see pictures."
         }
       }
     },

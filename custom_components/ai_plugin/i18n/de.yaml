@@ -43,7 +43,8 @@ templates:
   sweep_room_on: "OK, die {label} in {area} sind an."
   sweep_room_off: "OK, die {label} in {area} sind aus."
   action_done: "Erledigt."
-  note_tool_limit:   "[Hinweis: Werkzeuglimit erreicht — die Antwort ist möglicherweise unvollständig.]"
+  note_tool_limit:   "Ich bin noch nicht fertig. Soll ich es weiter versuchen?"
+  note_tool_limit_incomplete: "Ich bin noch nicht fertig."
   tool_wait:         "Einen Moment."
 
   time_is:           "Es ist {time} Uhr."
@@ -82,6 +83,7 @@ templates:
   schedule_not_changed: "Ich habe nichts geändert. Sag mir die neue Zeit, dann stelle ich sie ein."
   schedule_switched_off: "Wecker und Erinnerungen kann ich hier nicht stellen, es wurde also nichts gestellt."
   schedule_not_set: "Das konnte ich nicht einstellen, es gibt also keine Erinnerung."
+  schedule_old_kept: "Eine frühere Erinnerung oder ein früherer Wecker, den dieser ersetzen könnte, ist noch eingestellt, es könnten also beide klingeln. Sag Bescheid, dann lösche ich den alten."
   list_not_added: "Das konnte ich nicht auf die Liste setzen, es wurde also nichts hinzugefügt."
   list_added: "Ich habe sie auf die Liste {label} gesetzt."
   music_moved: "Die Musik läuft jetzt in {label}."
@@ -194,6 +196,16 @@ patterns:
     - '\bich\s+erinnere?\s+dich\b'
     - '\bich\s+werde\s+dich\b.*\berinnern\b'
     - '\bich\s+(?:habe|hab)\s+(?:dir\s+)?(?:eine|die|deine|einen|den|deinen)\s+(?:\w+\s+)?(?:erinnerung|wecker|alarm)\b'
+  # The assistant promising to say when something happens ("I'll let you know when it is done").
+  alert_set_claim:
+    - '\bich\s+(?:sage?|gebe?)\s+(?:dir|euch|ihr|ihm|\w+)\s+bescheid,?\s*(?:wenn|sobald|falls)\b'
+    - '\bich\s+(?:melde\s+mich|benachrichtige\s+\w+|informiere\s+\w+),?\s*(?:wenn|sobald|falls)\b'
+    - '\bich\s+werde\s+(?:dir|dich|euch)\b.*\b(?:wenn|sobald|falls)\b'
+  # A question about how long a device still needs.
+  time_left_question:
+    - '\bwie\s+lange?\b.*\bnoch\b'
+    - '\b(?:restzeit|verbleibende\w*)\b'
+    - '\bwann\s+(?:ist|wird|sind)\b.*\b(?:fertig|durch|zu\s+ende|beendet)\b'
   # A request to put things on a to-do list.
   list_add_request:
     - '\b(?:setz|setze|f[üu]g|f[üu]ge|schreib|schreibe|pack|packe|trag|trage)\b.*\b\w*listen?\b'
@@ -219,6 +231,10 @@ patterns:
   action_done_claim:
     - '(?:^|[.!?,]\s+)ich\s+habe\s+(?!.*\b(?:nicht|nichts|kein\w*)\b).*\b(?:durchgesagt|angekündigt|verschoben|hinzugefügt|entfernt|gelöscht|ausgeschaltet|eingeschaltet|angeschaltet|abgeschaltet|gedimmt|pausiert|gestoppt|gestartet|abgespielt|geändert|erledigt|erstellt|angelegt)\b'
     - '(?:^|[.!?,]\s+)ich\s+habe\s+(?!.*\b(?:nicht|nichts|kein\w*)\b).*\b\w*liste\b.*\bgesetzt\b'
+  # A reply reporting a change without "I". Only checked when the change was tried and failed.
+  change_made_claim:
+    - '(?:^|[.!?]\s+)(?![^.!?]*(?:\b(?:nicht|nichts|kein\w*|schon|bereits)\b))[^.!?]*\b(?:wurden?|ist|sind)\b[^.!?]*\b(?:ausgeschaltet|eingeschaltet|angeschaltet|abgeschaltet|gedimmt|geschlossen|geöffnet|geändert|umgestellt)\b'
+    - '(?:^|[.!?]\s+)(?![^.!?]*(?:\b(?:nicht|nichts|kein\w*|schon|bereits)\b))[^.!?]*\b(?:ist|sind)\s+(?:jetzt|nun)\s+(?:aus|an|zu|offen)\b'
   # Music in a second room as well, which the plugin cannot do: "also play in the bathroom".
   second_room:
     - '\b(?:spiel\w*|abspielen)\b.*\b(?:auch|zus[äa]tzlich)\s+(?:im|in|auf|hier|dort|da)\b'
@@ -240,6 +256,21 @@ patterns:
   message_correction:
     - '^(?:nein[,\s]+)?nicht\s+(?:an|zu|für)\b'
     - '\b(?:die|der|den|das|dem)\s+ander'
+  # A reply saying that music plays or is about to. Checked against whether a music tool ran.
+  music_playing_claim:
+    - '\bich\s+(?:spiele|spiel)\b'
+    - '\bspiele\s+ich\b'
+    - '\bich\s+werde\b.*\b(?:ab)?spielen\b'
+    - '\b(?:ich\s+(?:starte|mache|habe|werde)|starte\s+ich)\b.*(?:musik\w*|\blieder\b|\bplaylists?\b|\bsongs?\b|\balbum\b|\bradio\b|\bmix\b|\bwiedergabe\b)'
+  # Such a reply that only offers it: "tell me a genre and I'll play it".
+  music_playing_offer:
+    - '\b(?:wenn|sobald|falls|sag\s+mir)\b'
+  # Playing a game is not playing music.
+  music_is_a_game:
+    - '\b(?:(?:ein|das|dieses|kein)\s+spiel|spiele\s+spielen|quiz|rätsel|schach|mit\s+(?:dir|mir|uns))\b'
+  # The words that make a request one for music.
+  music_wanted:
+    - '\b(?:spiele?|abspielen|musik|lieder?|songs?|hören)\b'
   # A reply saying a message went out. "Already sent" stays out: it can be true.
   message_sent_claim:
     - '(?:^|[.!?,]\s+)ich\s+habe\s+(?!.*\b(?:nicht|nichts|kein\w*|schon|bereits)\b).*\b(?:geschickt|gesendet|geschrieben|weitergeleitet|ausgerichtet)\b'

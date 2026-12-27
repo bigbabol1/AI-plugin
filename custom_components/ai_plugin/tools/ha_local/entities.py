@@ -16,7 +16,7 @@ from homeassistant.helpers import (
 )
 
 from . import exposure  # noqa: F401 — re-exported for callers that patch it
-from .formatting import _INTERESTING_ATTRS, _cap, _s
+from .formatting import _INTERESTING_ATTRS, _cap, _s, unknown_area
 from .lights import _SWEEP_ALL_KEYWORDS
 
 # Integrations whose sensor holds the travel time from an origin entity.
@@ -89,7 +89,7 @@ class EntityToolsMixin:
         if area:
             target_area_entry = self._resolve_area(area)
             if target_area_entry is None:
-                return f"Unknown area {area!r}. Try list_areas."
+                return unknown_area(area, area_reg)
 
         def _area_of(entry) -> tuple[str | None, str | None]:
             area_id = entry.area_id
@@ -510,7 +510,13 @@ class EntityToolsMixin:
                     break
 
         if not hits:
-            return f"No match for {query!r}."
+            # "Schalte die Kaffeemaschine ein" gave up here in a home whose
+            # devices have English names (replay, 2026-12-20).
+            return (
+                f"No match for {query!r}. Device names can be in another "
+                "language: before you say there is no such device, search "
+                "again with the word translated."
+            )
         truncated = len(hits) > limit
         hits = hits[:limit]
         lines = [f"- {eid} — {fn} @ {a}" for eid, fn, a in hits]

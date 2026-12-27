@@ -9,8 +9,10 @@ from .tools import (
     async_call_tool,
     async_drop_replaced,
     claims_schedule_changed,
+    claims_alert_set,
     claims_schedule_set,
     names_later_time,
+    replaced_jobs,
 )
 
 __all__ = [
@@ -23,6 +25,8 @@ __all__ = [
     "async_call_tool",
     "async_drop_replaced",
     "claims_schedule_changed",
+    "claims_alert_set",
     "claims_schedule_set",
     "names_later_time",
+    "replaced_jobs",
 ]

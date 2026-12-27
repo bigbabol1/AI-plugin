@@ -43,6 +43,7 @@ from ..const import (
     CONF_RESPONSE_TIMEOUT,
     CONF_VOICE_PROMPT_REFRESH_ENABLED,
     CONF_VOICE_PROMPT_REFRESH_SECONDS,
+    CONF_TOOL_LIMIT_TEXT,
     CONF_WAIT_LINE_DELAY,
     CONF_WAIT_LINE_TEXT,
     CONF_OFFLINE_FALLBACK,
@@ -80,10 +81,12 @@ from ..const import (
     DEFAULT_RESPONSE_TIMEOUT,
     DEFAULT_VOICE_PROMPT_REFRESH_ENABLED,
     DEFAULT_VOICE_PROMPT_REFRESH_SECONDS,
+    DEFAULT_TOOL_LIMIT_TEXT,
     DEFAULT_WAIT_LINE_DELAY,
     DEFAULT_WAIT_LINE_TEXT,
     VOICE_PROMPT_REFRESH_MAX_S,
     VOICE_PROMPT_REFRESH_MIN_S,
+    MAX_TOOL_ITERATIONS_MAX,
     WAIT_LINE_DELAY_MAX_S,
     DEFAULT_OFFLINE_FALLBACK,
     DEFAULT_SELF_ECHO_FILTER,
@@ -295,11 +298,17 @@ def _advanced_schema(current: dict[str, Any], hass: Any) -> vol.Schema:
             ): selector.NumberSelector(
                 selector.NumberSelectorConfig(
                     min=1,
-                    max=10,
+                    max=MAX_TOOL_ITERATIONS_MAX,
                     step=1,
                     mode=selector.NumberSelectorMode.BOX,
                 )
             ),
+            vol.Optional(
+                CONF_TOOL_LIMIT_TEXT,
+                description={
+                    "suggested_value": current.get(CONF_TOOL_LIMIT_TEXT, DEFAULT_TOOL_LIMIT_TEXT)
+                },
+            ): selector.TextSelector(),
             vol.Optional(
                 CONF_RESPONSE_TIMEOUT,
                 default=current.get(CONF_RESPONSE_TIMEOUT, DEFAULT_RESPONSE_TIMEOUT),

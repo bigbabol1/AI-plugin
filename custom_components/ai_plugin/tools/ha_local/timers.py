@@ -21,6 +21,7 @@ from homeassistant.helpers import (
 )
 from homeassistant.util import dt as dt_util
 
+from ...i18n import SUPPORTED_LANGS, L
 from . import timer_store
 
 from .formatting import _s
@@ -159,6 +160,15 @@ def _name_stems(name: str) -> list[str]:
         stem = _NAME_STEM_RE.sub("", word)
         stems.append(stem if len(stem) >= 4 else word)
     return stems
+
+
+def asks_time_left(message: str) -> bool:
+    """True for "how much longer is the printer running?", in any language."""
+    text = (message or "").strip().lower()
+    return any(
+        rx.search(text) for code in SUPPORTED_LANGS
+        for rx in L.pattern_list("time_left_question", code)
+    )
 
 
 def _time_sensor_value(state: Any) -> str | None:
@@ -371,7 +381,7 @@ class TimerToolsMixin:
         count = len(timers)
         return f"Cancelled {count} timer{'' if count == 1 else 's'}{where}."
 
-    def _time_sensors_named(self, name: str) -> list[str]:
+    def time_sensors_named(self, name: str) -> list[str]:
         """Exposed sensors holding a remaining time or an end time whose
         entity id, name, alias or device name contains a word of ``name``."""
         stems = _name_stems(name)
@@ -435,7 +445,7 @@ class TimerToolsMixin:
             return [t for t in pool if _timer_name_key(t.name) == name_norm]
 
         if tool_name == "timer_status" and name_norm and not named(timers):
-            found = self._time_sensors_named(name)
+            found = self.time_sensors_named(name)
             if found:
                 # Led by "No timers are running." the voice model answered "the
                 # print timer has finished" (3/3); without it, "the printing is

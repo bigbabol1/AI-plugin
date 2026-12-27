@@ -42,7 +42,7 @@ It is designed around a constraint most agents ignore: **a 7–12B model on an 8
 - Follow-up listening: always, never, or **let the model decide** by asking a question.
 - Self-echo filtering for satellites whose replies play on a separate speaker.
 - First-class voice timers, with an optional announce mode for any speaker.
-- **Alarms, reminders and things to do later**: "Wake me up at 7", "Remind me to take out the trash tomorrow at 6", "Turn off the lights in 30 minutes". They survive a restart.
+- **Alarms, reminders and things to do later**: "Wake me up at 7", "Remind me to take out the trash tomorrow at 6", "Turn off the lights in 30 minutes", "Tell me when the printer is done". They survive a restart.
 - **A conversation lasts 15 minutes** on a satellite (adjustable under Memory), so "and the bedroom?" still knows what it follows.
 - **Calendar by voice**: "What's on tomorrow?", "Put the dentist on my calendar for Friday at 10", and "Delete the dentist on Friday". It asks before removing anything you didn't name.
 - **Doors, windows and blinds**: "Are all windows closed?" reads the sensors, "Close all blinds except the bedroom" leaves the bedroom and the awning alone.
@@ -253,6 +253,8 @@ Timers count down a length of time and only ring. These are for a clock time, an
 | *"Set an alarm for 6:30 on Friday"*, *"Wake me up at 7"*, *"…every weekday"* | Speaks on this satellite every 10 seconds for up to 3 minutes: "Your alarm is ringing.", or what it is for if you said so ("Time to wake up", "The pasta is ready") |
 | *"Stop"*, *"Snooze"*, *"Snooze for 5 minutes"* (while it rings) | Ends it, or rings again in 9 or 5 minutes |
 | *"Remind me to take out the trash tomorrow at 6"* | Spoken once here, and sent to your phone if the assistant knows who you are |
+| *"Tell me when the washing machine is done"*, *"Let me know when the kitchen window opens"*, *"Tell me when the bedroom drops below 18 degrees"* | Said once here, and sent to your phone. Works for devices exposed to Assist that report it: a remaining time or a status for "done", else on/off, open/closed, locked/unlocked, or a number above or below a mark |
+| *"How does the print look?"*, *"Is there a parcel at the front door?"* | Takes one picture with a camera exposed to Assist and answers from it. Needs a model that can see pictures. The picture goes to your model's server, also when that is in the cloud, and is not kept |
 | *"Turn off the lights in 30 minutes"*, *"At 10 dim the lights"* | Runs then as if you had just said it, in the same room |
 | *"What alarms do I have?"*, *"Cancel my alarm"* | Lists or cancels alarms, reminders and scheduled actions |
 
@@ -355,7 +357,7 @@ Home Assistant keeps a conversation for a few minutes and only on the device it 
 
 ### Switching built-in features off
 
-Configure → **Tools** lists what the assistant does itself besides controlling devices: timers, alarms and reminders, calendar entries, messages, announcements, moving music and finding a phone. All are on by default. Switch one off if your home already does it another way, for example with a script exposed to Assist or an MCP server. Its tools and prompt rules go, its shortcuts stand down, and a tool of the same name on an MCP server gets the call. With announcements off, Home Assistant's own `HassBroadcast` is left out too, so your own announcement script is the one the model sees. When the model says it did something and only one of your own tools ran, the reply is believed: no "I haven't changed anything" over it, and no retry that would set a second alarm. Alarms and reminders already set still ring after the switch.
+Configure → **Tools** lists what the assistant does itself besides controlling devices: timers, alarms and reminders, calendar entries, messages, announcements, moving music, finding a phone and looking through a camera. All are on by default. Switch one off if your home already does it another way, for example with a script exposed to Assist or an MCP server. Its tools and prompt rules go, its shortcuts stand down, and a tool of the same name on an MCP server gets the call. With announcements off, Home Assistant's own `HassBroadcast` is left out too, so your own announcement script is the one the model sees. When the model says it did something and only one of your own tools ran, the reply is believed: no "I haven't changed anything" over it, and no retry that would set a second alarm. Alarms and reminders already set still ring after the switch.
 
 ### AI Tasks for automations
 
@@ -419,7 +421,8 @@ On a 7–12B model, latency is won or lost in three places:
 | Listen for a follow-up | Always | Always / Let the AI decide / Never (see [Follow-up listening](#follow-up-listening)) |
 | Quiet gap before listening again | `0` s | Above 0, the plugin reopens the microphone itself once the room is quiet |
 | Enable thinking | off | Lets reasoning models emit chain-of-thought (slower; disables streaming) |
-| Max tool iterations | `10` | Cap on LLM↔tool round trips per turn |
+| Max tool iterations | `10` | Cap on LLM↔tool round trips per turn (1–25); a higher limit can make responses slower |
+| Tool call limit question | empty | What is said after the partial answer when the cap is hit. Empty uses a translated question; custom text applies to all languages. End it with `?` so *Let the AI decide* reopens the microphone |
 | Timeout | `30` s | Per LLM call. MCP tools have their own 15 s cap. |
 | Temperature / top_p / Max tokens | unset | Sampling. 1.0 / 0.4 / 512 recommended for gemma-4-12B. |
 | Ollama keep-alive | unset | Keeps the model in VRAM between requests |
@@ -432,7 +435,7 @@ On a 7–12B model, latency is won or lost in three places:
 | Remember earlier conversations | on | The diary (see [Remembering earlier conversations](#remembering-earlier-conversations)) |
 | Keep diary notes for | `30` days | Older notes are deleted |
 | Share conversations between people | off | Off: each person sees their own notes and those of unrecognised voices |
-| Tools | all on | Timers, alarms and reminders, calendar, messages, announcements, moving music, find my phone, each one on or off (see [Switching built-in features off](#switching-built-in-features-off)) |
+| Tools | all on | Timers, alarms and reminders, calendar, messages, announcements, moving music, find my phone, new lists, camera, each one on or off (see [Switching built-in features off](#switching-built-in-features-off)) |
 | Recognise voices | off | Speaker recognition for per-person memory (see [Voice recognition](#voice-recognition)) |
 | Allow starting enrollment by voice | on | "Learn my voice, I am Anna" starts enrollment on that satellite |
 | Minimum match score | `0.35` | Higher means fewer wrong names and more "unknown" |

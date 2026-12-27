@@ -153,6 +153,7 @@ CONF_TOOL_BROADCAST = "tool_broadcast"
 CONF_TOOL_MOVE_MUSIC = "tool_move_music"
 CONF_TOOL_FIND_PHONE = "tool_find_phone"
 CONF_TOOL_LISTS = "tool_lists"
+CONF_TOOL_CAMERA = "tool_camera"
 FEATURE_TOOLS: dict[str, frozenset[str]] = {
     CONF_TOOL_TIMERS: frozenset({
         "start_timer", "cancel_timer", "pause_timer", "unpause_timer",
@@ -172,6 +173,7 @@ FEATURE_TOOLS: dict[str, frozenset[str]] = {
     CONF_TOOL_MOVE_MUSIC: frozenset({"move_music"}),
     CONF_TOOL_FIND_PHONE: frozenset({"ring_phone"}),
     CONF_TOOL_LISTS: frozenset({"create_list"}),
+    CONF_TOOL_CAMERA: frozenset({"look_at_camera"}),
 }
 
 
@@ -261,6 +263,14 @@ DEFAULT_BASE_URL = "http://localhost:11434/v1"
 DEFAULT_CONTEXT_WINDOW = 16384
 DEFAULT_MAX_RESULTS = 5
 DEFAULT_MAX_TOOL_ITERATIONS = 10
+# Highest tool call limit the settings form offers.
+MAX_TOOL_ITERATIONS_MAX = 25
+# What is said at the tool call limit, in place of the translated question.
+# Empty = the translated one. It should end in a question mark: a reply that
+# does not is not taken as a question, so "Let the AI decide" leaves the
+# microphone closed after it.
+CONF_TOOL_LIMIT_TEXT = "tool_limit_text"
+DEFAULT_TOOL_LIMIT_TEXT = ""
 DEFAULT_RESPONSE_TIMEOUT = 30
 # DuckDuckGo is the only backend that works with zero configuration. Brave
 # (the pre-0.9.26 default) silently returned "API key not configured" on
@@ -336,6 +346,7 @@ _SCHEDULE_RULES = (
     "- 'alarm for 6:30': set_alarm(at: '06:30'). 'every weekday at 7': add repeat: 'weekdays'.\n"
     "- 'wake me up at 7': set_alarm(at: '07:00'). Give an alarm a label only if the user said what else it is for: 'alarm in 10 minutes for the pasta': set_alarm(in_minutes: 10, label: 'The pasta is ready'). In the user's language.\n"
     "- 'remind me to call mum at 5': set_reminder(text: 'call mum', at: '17:00'). 'tomorrow': add day: 'tomorrow'. No time said: ask for one. 'remind Anna to buy milk at 5': set_reminder(text: 'buy milk', at: '17:00', person: 'Anna').\n"
+    "- 'tell me when the dishwasher is done': set_reminder(text: 'The dishwasher is done', device: 'dishwasher', event: 'finished'). 'let me know when the bedroom drops below 18 degrees': device: 'bedroom', event: 'below', value: 18.\n"
     "- 'wake me up at 7 with music': schedule_action(command: 'play music', at: '07:00'). An alarm only speaks.\n"
     "- 'send Anna a message that I am late', 'tell Anna dinner is ready': tell(person: 'Anna', message: 'I am running late'). 'tell the kitchen dinner is ready': tell(area: 'kitchen', message: 'Dinner is ready'). 'tell everyone', 'announce': HassBroadcast.\n"
     "- 'move the music to the bedroom', 'take this to the kitchen': move_music(area: 'bedroom').\n"
