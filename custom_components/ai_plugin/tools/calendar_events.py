@@ -15,7 +15,14 @@ import re
 from typing import Any
 
 from ..i18n import L
-from ..scheduler.when import WhenError, on_weekday_said, parse_clock, parse_day, weekday_said
+from ..scheduler.when import (
+    WhenError,
+    coming_day,
+    on_weekday_said,
+    parse_clock,
+    parse_day,
+    weekday_said,
+)
 from .calendar_owner import CalendarChoice
 
 _LOGGER = logging.getLogger(__name__)
@@ -134,8 +141,11 @@ async def async_add_event(
         # the user named wins.
         # A weekday inside the name ("Sunday brunch") is not the date.
         said = weekday_said(user_message)
-        if said is not None and weekday_said(summary) is None and day.weekday() != said:
-            day = on_weekday_said(day, said, now.date())
+        if said is not None and weekday_said(summary) is None:
+            if day.weekday() != said:
+                day = on_weekday_said(day, said, now.date())
+            elif repeat is None:
+                day = coming_day(day, user_message, now.date())
         # "Added" for a date gone by, with no year said, is an entry nobody ever
         # sees again. A repeating one comes round again, so its date may be past.
         if day < now.date() and repeat is None:
@@ -349,6 +359,8 @@ async def async_remove_event(
             span = "in the next two weeks"
         else:
             day = parse_day(arguments.get("day"), now.date())
+            if weekday_said(asked) is None:
+                day = coming_day(day, user_message, now.date())
             start = datetime.combine(day, time.min, tzinfo=now.tzinfo)
             end = start + timedelta(days=1)
             span = f"on {day.strftime('%A')} {day.isoformat()}"

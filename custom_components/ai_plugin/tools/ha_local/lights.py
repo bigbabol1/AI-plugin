@@ -521,6 +521,9 @@ class LightToolsMixin:
                 continue
             ids.append(eid)
 
+        if domain == "climate" and action == "turn_on" and (idle := self._all_climates_on(ids)):
+            return idle
+
         scope_label = "all areas" if sweep_all else target_area.name
         if target_area is not None and named_text and ids:
             narrowed = self._lights_named_in(sorted(ids), named_text, target_area)

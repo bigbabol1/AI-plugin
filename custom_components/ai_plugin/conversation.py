@@ -1351,6 +1351,9 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
             self._restore_conversations()
         except Exception:  # noqa: BLE001 — conversations then start afresh
             _LOGGER.warning("AI Plugin: stored conversations not restored", exc_info=True)
+        # A conversation written down stayed in the stored copy until the next
+        # turn, so a restart before that wrote it down again (2026-12-27).
+        self._orchestrator.on_diary_written = self._save_conversations_later
         self._orchestrator.async_start_warmup()
 
     async def async_will_remove_from_hass(self) -> None:
@@ -1386,7 +1389,7 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
         diary = {
             cid: diary_meta_to_store(meta, now)
             for cid, meta in (getattr(orch, "_diary_convs", None) or {}).items()
-            if meta.get("turns")
+            if meta.get("turns") or meta.get("home")
         }
         return {
             "saved_at": time.time(),

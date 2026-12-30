@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .climate import _HVAC_MODES
+from .climate import _HVAC_MODES, CLIMATE_PRESETS
 from .lights import _ACTION_DOMAINS, _BRIGHTNESS_FLOOR_PCT, _BRIGHTNESS_STEP_PP
 from .timers import _TIMER_INTENTS
 
@@ -598,7 +598,8 @@ TOOL_SCHEMAS.append(
                 "an operating mode. 'auto' means it follows its own "
                 "schedule: 'heating back to auto', 'back on schedule', "
                 "'Heizung auf Automatik'. 'heat' is manual heating, 'off' "
-                "switches it off. For a target temperature use "
+                "switches it off, 'comfort' and 'eco' are its warm and its "
+                "saving setting. For a target temperature use "
                 "HassClimateSetTemperature instead; never send a "
                 "temperature to change the mode."
             ),
@@ -607,7 +608,7 @@ TOOL_SCHEMAS.append(
                 "properties": {
                     "mode": {
                         "type": "string",
-                        "enum": list(_HVAC_MODES),
+                        "enum": [*_HVAC_MODES, *CLIMATE_PRESETS],
                     },
                     "name": {
                         "type": "string",
@@ -619,8 +620,8 @@ TOOL_SCHEMAS.append(
                     "area": {
                         "type": "string",
                         "description": (
-                            "Room name, when the user named one. OMIT both "
-                            "name and area for 'the heating'."
+                            "Room name, when the user named one; 'all' for all "
+                            "rooms. OMIT both name and area for 'the heating'."
                         ),
                     },
                 },

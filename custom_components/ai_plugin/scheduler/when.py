@@ -93,11 +93,141 @@ def relative_day_said(text: object) -> bool:
     return _SAID_RELATIVE_DAY_RE.search(str(text or "")) is not None
 
 
+_ASKS_WHEN_RE = re.compile(
+    r"(?<![\w-])(when|what time|what day|what date|wann|um wie ?viel uhr|an welchem tag|quand"
+    r"|à quelle heure|quel jour|cuándo|cuando|a qué hora|a que hora|qué día|quando|a que horas"
+    r"|que dia|kiedy|o której|o ktorej|którego|wanneer|hoe laat|welke dag)(?![\w-])",
+    re.IGNORECASE,
+)
+# Any other word for a day or a stretch of days, or a date in figures.
+_SAID_SPAN_RE = re.compile(
+    r"\d|(?<![\w-])(week|weeks|weekend|month|day|days|woche|wochen|wochenende|monat|tag|tage|tagen"
+    r"|semaine|semaines|week-end|mois|jour|jours|semana|semanas|este mes|próximo mes|día|dia|días|dias"
+    r"|mês|tydzień|tydzien|tygodniu|tygodnia|miesiąc|miesiącu|dzień|dni|weekendzie"
+    r"|weken|maand|dag|dagen|yesterday|gestern|ayer|ontem|wczoraj|gisteren)(?![\w-])",
+    re.IGNORECASE,
+)
+
+
+def names_a_day(text: object) -> bool:
+    """True when the words say which day or days are meant: "on Friday",
+    "this week", "on the 5th". False for "when is my dentist appointment" and "what day
+    is it on"."""
+    text = _ASKS_WHEN_RE.sub(" ", str(text or ""))
+    return (
+        relative_day_said(text)
+        or _SAID_WEEKDAY_RE.search(text) is not None
+        or _SAID_SPAN_RE.search(text) is not None
+    )
+
+
+def asks_when(text: object) -> bool:
+    """True for "when is my dentist appointment": the day is the question."""
+    return _ASKS_WHEN_RE.search(str(text or "")) is not None and not names_a_day(text)
+
+
+# Words that put a day in the past: "what did I have on Saturday", "last
+# Saturday". English "was" only next to the words of a question about it:
+# alone it is German for "what".
+_WEEKDAY_NAMES = "|".join(sorted((w for names in _SAID_WEEKDAYS for w in names), key=len, reverse=True))
+_SAID_PAST_RE = re.compile(
+    r"(?<![\w-])(?:did(?! you)|had|were|(?:what|when|where|who|how|there|it) was"
+    r"|was (?:there|it|i|my|the|on|happening|going)"
+    r"|hatte|hatten|hattest|hattet|war|waren|warst|gab es"
+    r"|avais|avait|avions|avaient|étais|était|étaient|ai-je eu|il y a eu"
+    r"|tenía|tenia|teníamos|tuve|tuvo|tuvimos|había|hubo|estaba|estuve|fue"
+    r"|tinha|tínhamos|tive|teve|tivemos|havia|houve|estava|foi"
+    r"|miałem|miałam|mieliśmy|miałyśmy|był|była|było|były"
+    r"|hadden|wat was"
+    rf"|(?:last|past|letzte[nrms]?|vergangene[nrms]?|vorige[nrms]?|afgelopen|vorige"
+    rf"|zeszł\w+|ubiegł\w+|ostatni\w*|último|última|el pasado) (?:{_WEEKDAY_NAMES})"
+    rf"|(?:{_WEEKDAY_NAMES}) (?:dernier|passé|pasado|passado|passada))(?![\w-])",
+    re.IGNORECASE,
+)
+
+
+def past_day_said(text: object) -> bool:
+    """True when the user asks about a day gone by."""
+    return _SAID_PAST_RE.search(str(text or "")) is not None
+
+
+# "The last time I was at the hairdresser", "how long ago was that".
+_LAST_TIME_RE = re.compile(
+    r"(?<![\w-])(?:(?:the )?last time|did i last|how long (?:ago|since|has it been)"
+    r"|(?:das )?letzte mal|zum letzten mal|zuletzt|wie lange ist (?:es|das|mein\w*)"
+    r"|(?:la )?dernière fois|(?:la |a )?última vez|(?:la )?ultima vez|ostatni raz|ostatnio"
+    r"|(?:de )?laatste keer|voor het laatst)(?![\w-])",
+    re.IGNORECASE,
+)
+
+
+def asks_when_it_was(text: object) -> bool:
+    """True for "when did I last go to the hairdresser", "wann war mein
+    Zahnarzttermin": the day is the question, and it is gone by."""
+    text = str(text or "")
+    if names_a_day(text):
+        return False
+    return _LAST_TIME_RE.search(text) is not None or (asks_when(text) and past_day_said(text))
+
+
+# "Last week", "letztes Wochenende": days gone by that have a fixed beginning.
+# Not "the last week of January".
+_LAST_WORD = (
+    r"last|past|previous|letzte[nrms]?|vergangene[nrms]?|vorige[nrms]?"
+    r"|(?:la |el |le |o |a )?(?:última|último|ultima|ultimo)|zeszł\w+|ubiegł\w+|ostatni\w*"
+    r"|afgelopen|vorig"
+)
+_AFTER_WORD = r"dernier|dernière|passée?|pasad[oa]|passad[oa]"
+
+
+def _last_span_re(words: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?<![\w-])(?:(?:{_LAST_WORD}) (?:{words})(?! (?:of|in|im|des|der|de|du|do|van)\b)"
+        rf"|(?:{words}) (?:{_AFTER_WORD}))(?![\w-])",
+        re.IGNORECASE,
+    )
+
+
+_LAST_WEEKEND_RE = _last_span_re(r"weekend|wochenende|week-end|fin de semana|fim de semana")
+_LAST_WEEK_RE = _last_span_re(r"week|woche|semaine|semana|tydzień|tydzien|tygodniu")
+_LAST_MONTH_RE = _last_span_re(r"month|monat|mois|mes|mês|miesiąc|miesiącu|maand")
+
+
+def last_span_said(text: object, today: date) -> tuple[date, int] | None:
+    """The first day and the number of days of "last week", "last weekend" or
+    "last month", when the user said one of them."""
+    text = str(text or "")
+    monday = today - timedelta(days=today.weekday())
+    if _LAST_WEEKEND_RE.search(text):
+        return monday - timedelta(days=2), 2
+    if _LAST_WEEK_RE.search(text):
+        return monday - timedelta(days=7), 7
+    if _LAST_MONTH_RE.search(text):
+        end = today.replace(day=1)
+        first = (end - timedelta(days=1)).replace(day=1)
+        return first, (end - first).days
+    return None
+
+
 def on_weekday_said(day: date, weekday: int, today: date) -> date:
     """``day`` moved to the weekday the user said, in the same week as the
     model meant (the nearest such day), never before today."""
     moved = day + timedelta(days=(weekday - day.weekday() + 3) % 7 - 3)
     return moved + timedelta(days=7) if moved < today else moved
+
+
+def coming_day(day: date, text: object, today: date) -> date:
+    """``day``, or a week later when it is the last such weekday and the user
+    meant the coming one. Asked on a Sunday about "Saturday", the model gave
+    the day before, so the coming Saturday was never read (2026-12-27)."""
+    if (
+        today - timedelta(days=7) < day < today
+        and weekday_said(text) == day.weekday()
+        and not relative_day_said(text)
+        and not past_day_said(text)
+    ):
+        return day + timedelta(days=7)
+    return day
 
 
 def _weekday_index(word: str) -> int | None:
@@ -191,17 +321,26 @@ def next_occurrence(due: datetime, repeat: str, now: datetime, clock: str | None
             return moment
 
 
-def describe(moment: datetime, now: datetime) -> str:
-    """"tomorrow (Monday) at 07:00": unambiguous for the model to repeat."""
+def describe_day(moment: datetime, now: datetime, dated: bool = False) -> str:
+    """"today", "tomorrow (Monday)", "Saturday" or, further off, the date.
+
+    ``dated`` gives the date within the week too, where the weekday alone
+    would not say which one is meant.
+    """
     days = (moment.date() - now.date()).days
-    clock = moment.strftime("%H:%M")
     weekday = _WEEKDAYS[moment.weekday()].capitalize()
-    if days == 0:
-        return f"today at {clock}"
-    if days == 1:
-        return f"tomorrow ({weekday}) at {clock}"
-    if 1 < days < 7:
-        return f"{weekday} at {clock}"
     # Date first: from "Saturday 2027-01-02" the model kept the weekday only, and
     # a reminder nine days off was read out as "this Saturday" (2026-12-24).
-    return f"{moment.day} {moment.strftime('%B %Y')} ({weekday}) at {clock}"
+    date_first = f"{moment.day} {moment.strftime('%B %Y')} ({weekday})"
+    if days == 0:
+        return "today"
+    if days == 1:
+        return f"tomorrow, {date_first}" if dated else f"tomorrow ({weekday})"
+    if 1 < days < 7 and not dated:
+        return weekday
+    return date_first
+
+
+def describe(moment: datetime, now: datetime) -> str:
+    """"tomorrow (Monday) at 07:00": unambiguous for the model to repeat."""
+    return f"{describe_day(moment, now)} at {moment.strftime('%H:%M')}"

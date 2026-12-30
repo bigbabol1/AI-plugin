@@ -311,6 +311,46 @@ async def test_a_turn_answered_from_the_home_is_not_written_down() -> None:
     ]
 
 
+async def test_a_follow_up_on_an_answer_from_the_home_is_not_written_down() -> None:
+    """ "What time is the scan?" after the reminders were read out became the
+    note "the scan is scheduled for 09:00", without its date, and was read
+    back as "tomorrow" (2026-12-27)."""
+    orch = _diary_orch(await _diary())
+
+    def turn(question, reply, **how):
+        orch._diary_note("c7", "user", question, "person.anna", "en")
+        orch._diary_note("c7", "assistant", reply, **how)
+
+    turn("What reminders do I have?",
+         "You have a reminder to go to an ultrasonic scan on Saturday, 2 January 2027 at 09:00.",
+         acted=True)
+    turn("What time is the ultrasonic scan?", "The ultrasonic scan is scheduled for 09:00.",
+         no_tool=True)
+    turn("Which date is that?", "That is for Saturday, 2 January 2027.", no_tool=True)
+    assert orch._diary_convs["c7"]["turns"] == []
+    # Something else, or looked up on the web, is written down as before.
+    turn("What can I cook with leeks?", "A leek and potato soup.", no_tool=True)
+    turn("What happens at an ultrasonic scan?", "Sound waves make a picture.")
+    assert [t["content"] for t in orch._diary_convs["c7"]["turns"][::2]] == [
+        "What can I cook with leeks?", "What happens at an ultrasonic scan?",
+    ]
+
+
+async def test_the_stored_copy_is_told_when_a_conversation_is_written() -> None:
+    orch = _diary_orch(await _diary())
+    orch._provider = MagicMock()
+    orch._provider.async_complete = AsyncMock(return_value='{"notes": []}')
+    pending = []
+    orch.on_diary_written = lambda: pending.append(list(orch._diary_convs))
+    orch._diary_note("c8", "user", "What can I cook with leeks?", "person.anna", "en")
+    orch._diary_note("c8", "assistant", "A soup.")
+    await orch._async_diary_tick()
+    assert pending == []
+    orch._diary_convs["c8"]["last"] -= core.DIARY_QUIET_S + 1
+    await orch._async_diary_tick()
+    assert pending == [[]]
+
+
 async def test_a_conversation_only_with_the_home_leaves_no_note() -> None:
     diary = await _diary()
     orch = _diary_orch(diary)

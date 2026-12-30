@@ -77,14 +77,22 @@ async def async_broadcast(
     language: str | None,
     device_id: str | None = None,
 ) -> str:
-    """Speak the message in every other room. Never raises; errors go back to
-    the model. The room that asked hears the reply instead."""
+    """Speak the message in every other room, or in the room or on the floor
+    the call names. Never raises; errors go back to the model. The room that
+    asked hears the reply instead."""
     lang = (language or "en").split("-")[0].lower()
     message = str(arguments.get("message") or "").strip()
+    area = str(arguments.get("area") or "").strip()
+    floor = str(arguments.get("floor") or "").strip()
+    where = area or floor
     if not message:
         return "[Not said: 'message' must say what to announce.]"
     try:
-        devices = satellite_speech.announcing_satellites(hass, besides=device_id)
+        devices = satellite_speech.announcing_satellites(
+            hass, besides=device_id, area=area, floor=floor
+        )
+        if not devices and where:
+            return f"[Not said: there is no other satellite in {where}. Tell the user.]"
         if not devices:
             return "[Not said: there is no other satellite to hear it. Tell the user.]"
         spoken = 0
@@ -100,7 +108,7 @@ async def async_broadcast(
         return "[Not said: no satellite could play it. Tell the user.]"
     if spoken < len(devices):
         return f"Said on {spoken} of {len(devices)} satellites: {message}"
-    return f"Said in every other room: {message}"
+    return f"Said in {where or 'every other room'}: {message}"
 
 
 async def async_tell(

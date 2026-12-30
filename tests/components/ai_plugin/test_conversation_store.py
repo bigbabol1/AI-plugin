@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import time
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -65,12 +65,15 @@ def test_diary_turns_round_trip() -> None:
     meta = {
         "turns": [{"role": "user", "content": "hi"}], "owner": "person.anna", "mixed": False,
         "language": "en", "last": 100.0, "when": datetime(2026, 12, 9, tzinfo=timezone.utc),
-        "known": {"b", "a"},
+        "known": {"b", "a"}, "home": ["Any reminders? A scan."],
     }
     raw = diary_meta_to_store(meta, now=160.0)
     assert raw["idle_s"] == 60.0 and raw["known"] == ["a", "b"]
     back = diary_meta_from_store(raw, extra_s=10.0, now=1000.0)
     assert back["last"] == 930.0 and back["known"] == {"a", "b"} and back["when"] == meta["when"]
+    assert back["home"] == meta["home"]
+    del raw["home"]  # stored by an older version
+    assert diary_meta_from_store(raw, extra_s=0, now=1000.0)["home"] == []
 
 
 # ── the entity: stored on unload, picked up after the reload ─────────────────
@@ -148,3 +151,21 @@ def test_a_finished_turn_is_stored_soon() -> None:
     entity._orchestrator._context_mgr._history["A"] = list(RECIPE)
     entity._save_conversations_later()
     assert store._store.data["histories"]["A"]["messages"] == RECIPE
+
+
+async def test_a_written_conversation_leaves_the_store() -> None:
+    """It stayed there until the next turn, so a restart before that wrote the
+    same note a second time (2026-12-27)."""
+    store = ConversationStore(MagicMock(), "e1")
+    entity = _entity_with_store(store)
+    orch = entity._orchestrator
+    orch.async_start_warmup = MagicMock()
+    base = next(b for b in type(entity).__mro__[1:] if b is not object)
+    with patch.object(base, "async_added_to_hass", AsyncMock(), create=True):
+        await entity.async_added_to_hass()
+    orch._diary_convs["A"] = {"turns": list(RECIPE), "last": 1.0}
+    entity._save_conversations_later()
+    assert "A" in store._store.data["diary"]
+    orch._diary_convs.clear()
+    orch.on_diary_written()
+    assert store._store.data["diary"] == {}

@@ -164,6 +164,17 @@ def _distinct(tools: list[Any]) -> list[Any]:
     return [t for t in tools if id(t) not in dropped]
 
 
+# Tools Home Assistant renamed for good, under the name the prompts, the checks
+# and the plugin's own handling know them by. Dropping the namespace alone left
+# "broadcast", which nothing here answered: Home Assistant then played the
+# message on the satellites' own speakers only (2026-12-29).
+_RENAMED = {
+    "assist_satellite__broadcast": "HassBroadcast",
+    "calendar__get_events": "calendar_get_events",
+    "todo__get_items": "todo_get_items",
+}
+
+
 def _bare_name(name: str) -> str:
     """A tool name without its namespace.
 
@@ -173,6 +184,8 @@ def _bare_name(name: str) -> str:
     whether an action ran all use the plain names (HassTurnOn), so the
     namespace is dropped before the model sees the tool.
     """
+    if name in _RENAMED:
+        return _RENAMED[name]
     _namespace, sep, bare = name.rpartition("__")
     return bare if sep and _namespace and bare else name
 

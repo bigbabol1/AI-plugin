@@ -4,6 +4,37 @@ All notable changes to AI Plugin are documented in this file.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## v1.7.1
+
+### Fixed
+
+- **Broadcasts played on the satellites' own speakers only.** Home Assistant 2026.12 renamed its
+  broadcast tool, so the message no longer went to other speakers set up for their replies. A room
+  or a floor can now be named too: "announce upstairs that dinner is ready".
+- **A reminder every two weeks did not say which week.** Less than a week before it was due, the
+  list gave only the weekday, so it was read out as "biweekly on Saturdays". It now comes with
+  its next date: "every two weeks starting on January 2nd at 9:00".
+- **"When is my scan?" said there was none, with a reminder set for it.** Only the calendar was
+  read. Reminders are now always given along with it: those due on the days asked about, or all
+  of them when the question names no day.
+- **"When is the dentist?" looks a month ahead at once.** The model used to read today, then a
+  week, and could give up before the day the appointment was on.
+- **"Do I have anything on Saturday?", asked on a Sunday, read the day before.** A weekday now
+  means the coming one, also when adding or cancelling an event, unless the question is about a
+  day gone by ("what did I have on Saturday").
+- **"When did I last go to the hairdresser?" got no answer, with the visit in the calendar.** The
+  calendar was not looked at, or only from today on. The past year is now read, latest first.
+- **"What did I do last week?" read the coming week.** Last week, last weekend and last month are
+  now taken as said.
+- **The diary kept follow-up questions about reminders and the calendar.** "What time is the
+  scan?" became a note without a date, which was then read back instead of looking it up.
+- **A restart could write the last conversation into the diary a second time.**
+- **"Set the heating to comfort in all rooms" did nothing and was confirmed.** Thermostats could
+  only be switched between modes such as heat and off. Comfort and eco now work, for one room or
+  all of them, also with "except the kitchen".
+- **"Turn on the heating" was confirmed when it was on already and nothing got warmer.** The
+  assistant now says that the rooms have reached their target, and offers comfort.
+
 ## v1.7.0
 
 ### Fixed

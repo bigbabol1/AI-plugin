@@ -15,10 +15,17 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
 import logging
+import re
 from typing import Any
 
+from ..scheduler.tools import reminders_beside_calendar
 from ..scheduler.when import (
     WhenError,
+    asks_when,
+    asks_when_it_was,
+    coming_day,
+    last_span_said,
+    names_a_day,
     on_weekday_said,
     parse_day,
     relative_day_said,
@@ -38,6 +45,8 @@ _MAX_DAYS = 31
 # More than this is not read out by voice anyway; the rest is counted.
 _MAX_EVENTS = 30
 _MAX_LOCATION = 60
+# How far back "when did I last go to the hairdresser?" is looked up.
+_DAYS_BACK = 366
 
 READ_TOOL_SCHEMA: dict[str, Any] = {
     "type": "function",
@@ -46,7 +55,8 @@ READ_TOOL_SCHEMA: dict[str, Any] = {
         "description": (
             "Read the calendar: 'what's on tomorrow', 'do I have anything on "
             "Friday', 'what's on this week'. Reads every calendar for whole "
-            "days and gives each event its date and time."
+            "days and gives each event its date and time. Also for what has "
+            "been: 'when did I last go to the dentist'."
         ),
         "parameters": {
             "type": "object",
@@ -147,6 +157,67 @@ def _describe(event, calendar: str | None, first: date, now: datetime) -> str:
     return text
 
 
+def _reminders(scheduler, start, end, user_message: str) -> str:
+    """What reminders to add below the events, or nothing.
+
+    "When is my scan?" names no day and may be about any reminder. A question
+    about certain days gets the reminders due on them, also next to events:
+    "What's on this week?" named a public holiday and not the scan (2026-12-27).
+    """
+    if scheduler is None:
+        return ""
+    any_day = bool(user_message) and not names_a_day(user_message)
+    lines = reminders_beside_calendar(scheduler, start, end, any_day=any_day)
+    # Headed "Reminders, which are not in the calendar", "What time is my scan?"
+    # was answered "I couldn't find a scan on your calendar for today", with
+    # the reminder listed (2026-12-27).
+    return f"\nReminders that are set:\n{lines}" if lines else ""
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", text.casefold()) if len(w) > 3}
+
+
+def _when_it_was(found: list, user_message: str, several: bool, now: datetime) -> str:
+    """The past year, latest first, and what is still to come.
+
+    Of an event that repeats only the latest is given, and those that share a
+    word with the question are never the ones cut from a full calendar.
+    """
+    asked = _words(user_message)
+
+    def _line(day: date, name: str, event, note: str) -> str:
+        text = _describe(event, name if several else None, day, now)
+        return f"- {_day_name(day, now.date())}{note}: {text.removesuffix(' (already over)')}"
+
+    past, coming, seen = [], [], set()
+    for key, _, name, event in found:
+        begins = _local(event.start, now.tzinfo)
+        (past if begins <= now else coming).append((key[2], begins.date(), name, event))
+    past.reverse()
+    lines = []
+    for heading, entries in (("Gone by, latest first", past), ("Still to come", coming)):
+        seen.clear()
+        once = []
+        for entry in entries:
+            what = (entry[2], (getattr(entry[3], "summary", None) or "").strip().casefold())
+            if what not in seen:
+                seen.add(what)
+                once.append(entry)
+        # A sort keeps the order of equals: the asked-for ones first, the rest by date.
+        kept = sorted(
+            once, key=lambda e: not asked & _words(getattr(e[3], "summary", None) or "")
+        )[:_MAX_EVENTS]
+        if not kept:
+            continue
+        lines.append(f"{heading}:")
+        for entry in once:
+            if entry in kept:
+                ago = (now.date() - entry[1]).days
+                lines.append(_line(entry[1], entry[2], entry[3], f", {ago} days ago" if ago > 1 else ""))
+    return "\n".join(lines)
+
+
 async def async_read_events(
     hass,
     arguments: dict[str, Any],
@@ -155,10 +226,12 @@ async def async_read_events(
     language: str | None = None,
     speaker: str | None = None,
     context: str = "",
+    scheduler=None,
 ) -> str:
     """The events on the days asked for, day by day. Never raises; errors go
     back to the model. "My calendar" leaves out the other people's, when it is
-    known who is speaking (``speaker``, a person entity)."""
+    known who is speaking (``speaker``, a person entity). With a ``scheduler``,
+    the reminders are given too."""
     calendars = _readable_calendars(hass)
     if not calendars:
         return (
@@ -196,6 +269,25 @@ async def async_read_events(
         and first.weekday() != said
     ):
         first = on_weekday_said(first, said, today)
+    if days == 1:
+        first = coming_day(first, user_message, today)
+    # "When is the dentist?" is looked up over the whole month at once. Left to
+    # itself the model read today, then a week, and could give up before the
+    # day the event was on; what it asks for beyond that month is read as asked.
+    month_end = today + timedelta(days=_MAX_DAYS)
+    if asks_when(user_message) and today <= first and first + timedelta(days=days) <= month_end:
+        first, days = today, _MAX_DAYS
+    # "What did I do last week?" came as 7 days from today, and the answer was
+    # that there had been nothing (replay, 2026-12-28).
+    if weekday_said(user_message) is None and (span := last_span_said(user_message, today)):
+        first, days = span
+    # "When did I last go to the hairdresser?" was read from today on, or not
+    # at all, with the visit in the calendar eight weeks back (2026-12-28).
+    # What is still to come is read too: "when was my dentist appointment
+    # again?" can mean the next one.
+    looking_back = asks_when_it_was(user_message)
+    if looking_back:
+        first, days = today - timedelta(days=_DAYS_BACK), _DAYS_BACK + _MAX_DAYS
     last = first + timedelta(days=days - 1)
     start = datetime.combine(first, time.min, tzinfo=now.tzinfo)
     end = datetime.combine(last + timedelta(days=1), time.min, tzinfo=now.tzinfo)
@@ -228,9 +320,15 @@ async def async_read_events(
     if not found:
         if len(unreadable) == len(calendars):
             return f"[The calendar could not be read just now ({names}). Tell the user.]"
-        return f"{note}No events on {span} in {names}.{cant}"
+        return f"{note}No events on {span} in {names}.{cant}" + _reminders(
+            scheduler, start, end, user_message
+        )
 
     found.sort(key=lambda f: f[0])
+    if looking_back:
+        return f"{note}{_when_it_was(found, user_message, len(calendars) > 1, now)}{cant}" + _reminders(
+            scheduler, start, end, user_message
+        )
     shown, rest = found[:_MAX_EVENTS], len(found) - _MAX_EVENTS
     several = len(calendars) > 1
     lines, current = [], None
@@ -246,4 +344,6 @@ async def async_read_events(
     if days > 1 and empty_days > 0:
         tail.append("days not listed have no events")
     footer = f" ({'; '.join(tail)})" if tail else ""
-    return f"{note}Events on {span}{footer}:\n" + "\n".join(lines) + cant
+    return f"{note}Events on {span}{footer}:\n" + "\n".join(lines) + cant + _reminders(
+        scheduler, start, end, user_message
+    )

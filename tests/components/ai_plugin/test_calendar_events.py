@@ -253,3 +253,18 @@ async def test_the_date_stays_when_no_single_weekday_was_said(exposed, message, 
     hass = _home()
     await async_add_event(hass, {"summary": summary, "day": "tomorrow"}, THURSDAY, user_message=message)
     assert _created(hass)["dtstart"] == date(2026, 11, 13)
+
+
+async def test_saturday_said_on_a_sunday_is_the_coming_one(exposed) -> None:
+    """The model gave the day before, which was refused as gone by (2026-12-27).
+    NOW is a Sunday."""
+    hass = _hass(_home())
+    arguments = {"summary": "Dentist", "day": "2026-10-31", "at": "10:00"}
+    result = await async_add_event(
+        hass, arguments, NOW, user_message="Put the dentist on my calendar for Saturday at 10"
+    )
+    assert "Saturday 2026-11-07" in result
+    result = await async_add_event(
+        hass, arguments, NOW, user_message="Note that I had the dentist on Saturday at 10"
+    )
+    assert "already passed" in result

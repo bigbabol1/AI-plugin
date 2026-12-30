@@ -9,7 +9,7 @@ against entity/area/device registries directly:
     get_entity(name_or_id)                → one entity: id, name, area, state, attrs
     search_entities(query)                → substring match across names/aliases
     set_area_state(area, domain, action)  → bulk action on all entities in an area
-    set_climate_mode(mode, name?, area?)  → thermostat operating mode (auto, heat, off…)
+    set_climate_mode(mode, name?, area?)  → thermostat mode or preset (auto, heat, comfort, off…)
 
 Discovery responses are capped at ~1500 characters so they fit comfortably in
 the model's context; overflow reports a truncation count so the model can
@@ -29,6 +29,7 @@ from homeassistant.core import HomeAssistant
 
 from . import exposure
 from .climate import ClimateToolsMixin
+from .climate import preset_said
 from .entities import EntityToolsMixin
 from .formatting import _MAX_RESPONSE_CHARS, _cap, _s  # noqa: F401
 from .lights import (
@@ -213,6 +214,19 @@ class HALocalToolRegistry(
                 ]
                 said = _EXCEPT_RE.search(user_message or "")
                 domain_arg = _s(arguments.get("domain")).strip().lower().strip(".")
+                # "Set the rooms all to comfort" came as "turn on" for every
+                # thermostat; they were on, nothing changed, and it was
+                # confirmed (2026-12-28).
+                if (
+                    domain_arg == "climate"
+                    and _s(arguments.get("action")).strip().lower() == "turn_on"
+                    and (preset := preset_said(user_message or ""))
+                ):
+                    return await self._set_climate_mode(
+                        mode=preset, area=area_val or None, exposed_only=exposed_only,
+                        device_id=device_id, user_message=user_message or "",
+                        skip_text=said.group(1) if said else ", ".join(excepts),
+                    )
                 # "... except the entrance light": a device the user named after
                 # "except" is left out by itself. Its name is taken out before a
                 # room is looked for, because a word of it can be a room's alias
@@ -396,6 +410,8 @@ class HALocalToolRegistry(
                     area=_s(arguments.get("area")).strip() or None,
                     exposed_only=exposed_only,
                     device_id=device_id,
+                    user_message=user_message or "",
+                    skip_text=said.group(1) if (said := _EXCEPT_RE.search(user_message or "")) else "",
                 )
             if name == "play_music":
                 return await self._play_music(

@@ -28,7 +28,7 @@ import logging
 import re
 import time
 from datetime import date as _date, datetime, timedelta, timezone
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
@@ -78,7 +78,11 @@ from ..tools.camera import CAMERA_TOOL, async_look, camera_schema, cameras
 from ..tools.lists import CREATE_LIST_SCHEMA, CREATE_LIST_TOOL, async_create_list
 from ..option_values import tool_limit_text, wait_line_delay, wait_line_text
 from ..context_manager import ContextManager
-from ..diary import BLOCK_MARKER as DIARY_MARKER, format_block as format_diary_block
+from ..diary import (
+    BLOCK_MARKER as DIARY_MARKER,
+    follows_up_on,
+    format_block as format_diary_block,
+)
 from ..diary.writer import (
     about_weather as diary_about_weather,
     build_prompt as diary_prompt,
@@ -325,7 +329,7 @@ DIARY_TICK_S = 60.0
 
 def _new_diary_conv() -> dict:
     return {"turns": [], "owner": None, "mixed": False, "language": "en",
-            "last": 0.0, "when": None, "known": set()}
+            "last": 0.0, "when": None, "known": set(), "home": []}
 
 
 def _answers_from_notes(reply: str | None, notes: list[str]) -> bool:
@@ -608,6 +612,9 @@ class Orchestrator(
         self._facts_share = bool(opts.get(CONF_FACTS_SHARE, DEFAULT_FACTS_SHARE))
         self._diary_days = float(opts.get(CONF_DIARY_DAYS, DEFAULT_DIARY_DAYS))
         self._diary_convs: dict[str, dict] = {}
+        # Called once a conversation has been written down, so that the stored
+        # copy of the pending ones no longer has it (set by conversation.py).
+        self.on_diary_written: Callable[[], None] | None = None
         self._diary_pruned = 0.0
         if self._diary is not None and hass is not None:
             from homeassistant.helpers.event import (  # noqa: PLC0415
@@ -1976,6 +1983,7 @@ class Orchestrator(
             self._diary_note(
                 conversation_id, "assistant", history_reply,
                 acted=self._turn_used_home_tools(tool_msgs),
+                no_tool=not any(m.get("tool_calls") for m in tool_msgs or []),
             )
             await self._announce_thinking_refused()
 
@@ -2855,6 +2863,10 @@ class Orchestrator(
                 user_message=user_message, language=language,
                 speaker=self._speaking_person(device_id, user_id),
                 context=_OPEN_QUESTION.get(),
+                # Reminders switched off are not brought up here either.
+                scheduler=(
+                    None if "list_scheduled" in self._tools_off() else self._scheduler
+                ),
             )
         if builtin and name == CALENDAR_TOOL and getattr(self, "_scheduler", None) is not None:
             return await async_add_event(
@@ -3066,6 +3078,7 @@ class Orchestrator(
         owner: str | None = None,
         language: str | None = None,
         acted: bool = False,
+        no_tool: bool = False,
     ) -> None:
         """Keep the turn for the diary writer (history itself gets summarised).
 
@@ -3074,15 +3087,26 @@ class Orchestrator(
         where they live, and a note goes stale when they change: "the walk is
         on Saturday" was read back after the walk had been put on Friday, and
         the user was told of a walk today that was not there (2026-11-14).
+
+        ``no_tool``: nothing was looked up. After a turn answered from the home
+        that can be a follow-up on it, answered from history, and stays out
+        too: "What time is the scan?" after the list of reminders became the
+        note "the scan is scheduled for 09:00", without its date, and was read
+        back as "tomorrow" (2026-12-27).
         """
         if getattr(self, "_diary", None) is None:
             return
         meta = self.__dict__.setdefault("_diary_convs", {}).setdefault(
             conversation_id, _new_diary_conv()
         )
-        if acted:
-            if meta["turns"] and meta["turns"][-1]["role"] == "user":
+        asked = ""
+        if role == "assistant" and meta["turns"] and meta["turns"][-1]["role"] == "user":
+            asked = meta["turns"][-1]["content"]
+        if acted or (no_tool and follows_up_on(f"{asked} {content}", meta["home"])):
+            if asked:
                 meta["turns"].pop()
+            meta["home"].append(f"{asked} {content}")
+            meta["last"] = time.monotonic()
             return
         if not content:
             return
@@ -3124,6 +3148,8 @@ class Orchestrator(
                 continue
             self._diary_convs.pop(conv_id, None)
             await self._async_write_diary(meta)
+            if (written := getattr(self, "on_diary_written", None)) is not None:
+                written()
             if any(lock.locked() for lock in self._conv_locks.values()):
                 return
 

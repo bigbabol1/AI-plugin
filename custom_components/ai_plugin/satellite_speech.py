@@ -65,8 +65,30 @@ def satellite_in_area(hass, raw: str) -> str | None:
     return None
 
 
-def announcing_satellites(hass, *, besides: str | None = None) -> list[str]:
-    """The device of every satellite that can announce, except ``besides``.
+def _rooms_named(hass, area: str, floor: str) -> set[str]:
+    """The ids of the area called ``area``, or of the areas on ``floor``."""
+    from homeassistant.helpers import area_registry as ar  # noqa: PLC0415
+
+    from .shortcuts.registry import _resolve_area  # noqa: PLC0415
+
+    if area:
+        found = _resolve_area(hass, area)
+        return {found.id} if found is not None else set()
+    from homeassistant.helpers import floor_registry as fr  # noqa: PLC0415
+
+    needle = floor.strip().casefold()
+    floors = {
+        f.floor_id for f in fr.async_get(hass).async_list_floors()
+        if needle in {str(n).strip().casefold() for n in (f.name, f.floor_id, *(f.aliases or ()))}
+    }
+    return {a.id for a in ar.async_get(hass).async_list_areas() if a.floor_id in floors}
+
+
+def announcing_satellites(
+    hass, *, besides: str | None = None, area: str = "", floor: str = ""
+) -> list[str]:
+    """The device of every satellite that can announce, except ``besides``;
+    with ``area`` or ``floor``, only those in that room or on that floor.
 
     The same choice HA's HassBroadcast makes, phones on a VoIP line included:
     those would have to be rung."""
@@ -75,6 +97,13 @@ def announcing_satellites(hass, *, besides: str | None = None) -> list[str]:
     )
     from homeassistant.helpers import entity_registry as er  # noqa: PLC0415
 
+    rooms = _rooms_named(hass, area, floor) if area or floor else None
+    if rooms is not None:
+        from homeassistant.helpers import device_registry as dr  # noqa: PLC0415
+
+        from .shortcuts.registry import _entry_area_id  # noqa: PLC0415
+
+        dev_reg = dr.async_get(hass)
     devices = []
     for entry in er.async_get(hass).entities.values():
         if (
@@ -89,6 +118,8 @@ def announcing_satellites(hass, *, besides: str | None = None) -> list[str]:
             if entry.config_entry_id else None
         )
         if config is not None and config.domain == "voip":
+            continue
+        if rooms is not None and _entry_area_id(hass, entry, dev_reg) not in rooms:
             continue
         devices.append(entry.device_id)
     return devices

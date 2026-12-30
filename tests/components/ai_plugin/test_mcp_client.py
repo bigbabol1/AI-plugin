@@ -709,6 +709,23 @@ async def test_namespaced_tools_are_shown_bare_and_called_by_real_name() -> None
     conn.call_tool.assert_awaited_with("intent__HassTurnOn", {}, device_id=None, user_id=None)
 
 
+async def test_tools_home_assistant_renamed_keep_the_name_known_here() -> None:
+    """2026.12 calls HassBroadcast assist_satellite__broadcast. Shown as
+    "broadcast", Home Assistant ran it, on the wrong speakers (2026-12-29)."""
+    registry = MCPToolRegistry([])
+    conn = _connected([
+        _mock_tool("assist_satellite__broadcast", "a"),
+        _mock_tool("calendar__get_events", "b"),
+        _mock_tool("todo__get_items", "c"),
+        _mock_tool("mail__get_events", "d"),
+    ])
+    registry._servers = [conn]
+    names = [s["function"]["name"] for s in registry.get_tool_schemas()]
+    assert names == ["HassBroadcast", "calendar_get_events", "todo_get_items", "get_events"]
+    await registry.call_tool("todo_get_items", {})
+    conn.call_tool.assert_awaited_once_with("todo__get_items", {}, device_id=None, user_id=None)
+
+
 async def test_clashing_bare_names_keep_their_namespace() -> None:
     registry = MCPToolRegistry([])
     registry._servers = [_connected([

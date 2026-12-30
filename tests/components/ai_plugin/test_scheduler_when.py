@@ -12,6 +12,7 @@ from .test_conversation import _baseline_orch  # noqa: F401  # isort: skip (stub
 from custom_components.ai_plugin.scheduler.when import (
     WhenError,
     describe,
+    describe_day,
     next_occurrence,
     parse_clock,
     parse_day,
@@ -133,3 +134,14 @@ def test_a_daily_alarm_keeps_its_wall_clock_across_the_clock_change() -> None:
 )
 def test_describe(moment, text) -> None:
     assert describe(moment, NOW) == text
+
+
+@pytest.mark.parametrize("days, text", [
+    (0, "today"),
+    (1, "tomorrow, {0.day} {0:%B %Y} ({0:%A})"),
+    (6, "{0.day} {0:%B %Y} ({0:%A})"),
+    (13, "{0.day} {0:%B %Y} ({0:%A})"),
+])
+def test_describe_day_with_the_date(days, text) -> None:
+    moment = NOW + timedelta(days=days)
+    assert describe_day(moment, NOW, dated=True) == text.format(moment)

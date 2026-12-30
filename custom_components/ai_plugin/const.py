@@ -352,7 +352,7 @@ _SCHEDULE_RULES = (
     "- 'move the music to the bedroom', 'take this to the kitchen': move_music(area: 'bedroom').\n"
     "- 'turn off the lights in 30 minutes': schedule_action(command: 'turn off the lights', in_minutes: 30). 'at 10 dim the lights': schedule_action(command: 'dim the lights', at: '22:00'). Never do it now and never start a timer for it.\n"
     "- 'what alarms do I have': list_scheduled. 'cancel my alarm': cancel_scheduled(kind: 'alarm').\n"
-    "- 'what's on my calendar tomorrow', 'do I have anything on Friday': read_calendar(day: 'tomorrow'), read_calendar(day: 'friday'). 'this week': read_calendar(days: 7).\n"
+    "- 'what's on my calendar tomorrow', 'do I have anything on Friday': read_calendar(day: 'tomorrow'), read_calendar(day: 'friday'). 'this week': read_calendar(days: 7). 'when did I last go to the dentist', 'when was my last haircut': read_calendar().\n"
     "- 'put the dentist on my calendar for Friday at 10': add_calendar_event(summary: 'Dentist', day: 'friday', at: '10:00'). 'note the birthday of Anna on 1 October': add_calendar_event(summary: 'Birthday of Anna', day: that date as YYYY-MM-DD); it repeats every year on its own. 'cancel the dentist on Friday': remove_calendar_event(summary: 'Dentist', day: 'friday').\n"
     "- Say what these tools answered in one sentence. Only say it is set after the tool answered so.\n"
 )

@@ -611,6 +611,22 @@ async def test_list_scheduled(track) -> None:
     ]
 
 
+async def test_a_reminder_every_second_week_is_listed_with_its_next_date(track) -> None:
+    """"Saturday at 09:00, repeats biweekly" was read out as "biweekly on
+    Saturdays": which Saturday was lost (2026-12-27)."""
+    scheduler = _scheduler()
+    for text, at, repeat in (("water the ferns", "09:00", "biweekly"), ("trash", "18:00", "weekly")):
+        await _call(scheduler, "set_reminder", {
+            "text": text, "at": at, "day": "saturday", "repeat": repeat,
+        })
+    due = scheduler.jobs()[0].due
+    assert (await _call(scheduler, "list_scheduled", {})).splitlines() == [
+        f"1. reminder {due.day} {due:%B %Y} (Saturday), then every 2 weeks, at 09:00: "
+        "water the ferns",
+        "2. reminder Saturday at 18:00, repeats weekly: trash",
+    ]
+
+
 async def test_cancel_one_several_all_and_none(track) -> None:
     scheduler = _scheduler()
     await _call(scheduler, "set_alarm", {"at": "07:00"})

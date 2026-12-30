@@ -81,6 +81,7 @@ def diary_meta_to_store(meta: dict[str, Any], now: float) -> dict[str, Any]:
         "idle_s": max(0.0, now - float(meta.get("last") or now)),
         "when": when.isoformat() if isinstance(when, datetime) else None,
         "known": sorted(meta.get("known") or ()),
+        "home": list(meta.get("home") or []),
     }
 
 
@@ -98,4 +99,5 @@ def diary_meta_from_store(raw: dict[str, Any], extra_s: float, now: float) -> di
         "last": now - float(raw.get("idle_s") or 0.0) - extra_s,
         "when": when,
         "known": set(raw.get("known") or ()),
+        "home": [t for t in raw.get("home") or [] if isinstance(t, str)],
     }

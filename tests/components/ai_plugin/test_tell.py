@@ -537,7 +537,7 @@ async def test_a_broadcast_is_spoken_by_every_other_satellite() -> None:
             MagicMock(), {"message": "Where are you?"}, language="en-US", device_id="living"
         )
     assert result == "Said in every other room: Where are you?"
-    assert found.call_args.kwargs == {"besides": "living"}
+    assert found.call_args.kwargs == {"besides": "living", "area": "", "floor": ""}
     assert [c.args[1] for c in say.await_args_list] == ["bath", "kitchen"]
     assert say.await_args_list[0].args[2:] == ("scheduled_say", "en")
     assert say.await_args_list[0].kwargs == {"label": "Where are you?"}
@@ -556,6 +556,63 @@ async def test_a_broadcast_says_what_did_not_reach_anyone(devices, spoken, start
          patch.object(satellite_speech, "async_announce", AsyncMock(side_effect=spoken)):
         result = await async_broadcast(MagicMock(), {"message": "x"}, language="en")
     assert result.startswith(start)
+
+
+@pytest.mark.parametrize(("where", "devices", "said"), [
+    ({"area": "Kitchen"}, ["kitchen"], "Said in Kitchen: x"),
+    ({"floor": "Upstairs"}, ["bath"], "Said in Upstairs: x"),
+    ({"area": "Attic"}, [], "[Not said: there is no other satellite in Attic. Tell the user.]"),
+])
+async def test_a_broadcast_to_one_room_or_floor(where, devices, said) -> None:
+    with patch.object(
+        satellite_speech, "announcing_satellites", return_value=devices
+    ) as found, patch.object(satellite_speech, "async_announce", AsyncMock(return_value="x")):
+        result = await async_broadcast(MagicMock(), {"message": "x", **where}, language="en")
+    assert result == said
+    assert found.call_args.kwargs == {"besides": None, "area": "", "floor": "", **where}
+
+
+@pytest.mark.parametrize(("where", "heard"), [
+    ({}, ["kitchen", "bath", "nowhere"]),
+    ({"area": "Kitchen"}, ["kitchen"]),
+    ({"area": "attic"}, []),
+    ({"floor": "upstairs"}, ["bath"]),
+    ({"floor": "cellar"}, []),
+])
+def test_the_satellites_of_a_room_or_floor(where, heard) -> None:
+    def named(**kw):
+        return SimpleNamespace(aliases=set(), **kw)
+
+    hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = SimpleNamespace(domain="esphome")
+    registry, areas, floors = MagicMock(), MagicMock(), MagicMock()
+    registry.entities.values.return_value = [
+        SimpleNamespace(
+            entity_id=f"assist_satellite.{room}", device_id=room, supported_features=1,
+            config_entry_id="x", area_id=None if room == "nowhere" else f"a_{room}",
+        )
+        for room in ("kitchen", "bath", "nowhere")
+    ]
+    areas.async_list_areas.return_value = [
+        named(id="a_kitchen", name="Kitchen", floor_id="f0"),
+        named(id="a_bath", name="Bathroom", floor_id="f1"),
+        named(id="a_garage", name="Garage", floor_id=None),
+    ]
+    floors.async_list_floors.return_value = [
+        named(floor_id="f0", name="Downstairs"), named(floor_id="f1", name="Upstairs"),
+    ]
+    component = SimpleNamespace(AssistSatelliteEntityFeature=SimpleNamespace(ANNOUNCE=1))
+    floor_registry = SimpleNamespace(async_get=lambda _h: floors)
+    with patch.dict(sys.modules, {
+        "homeassistant.components.assist_satellite": component,
+        "homeassistant.helpers.floor_registry": floor_registry,
+    }), patch.object(
+        sys.modules["homeassistant.helpers"], "floor_registry", floor_registry, create=True
+    ), patch("homeassistant.helpers.entity_registry.async_get", return_value=registry), \
+         patch("homeassistant.helpers.area_registry.async_get", return_value=areas), \
+         patch("homeassistant.helpers.device_registry.async_get", return_value=MagicMock(
+             async_get=MagicMock(return_value=None))):
+        assert satellite_speech.announcing_satellites(hass, **where) == heard
 
 
 async def test_a_broadcast_needs_a_message() -> None:

@@ -235,3 +235,15 @@ async def test_a_time_that_matches_none_still_asks(exposed) -> None:
     assert result.startswith("[Not removed: several events match:")
     assert "call again with its time as 'at'" in result
     hass.entity.async_delete_event.assert_not_awaited()
+
+
+async def test_a_weekday_just_gone_by_is_the_coming_one(exposed) -> None:
+    """Asked on a Tuesday to cancel something "on Monday", the model gives the
+    day before: the coming Monday is searched, not the one gone by."""
+    for message, day in (("Cancel the dentist on Monday", 16), ("Delete the dentist I had on Monday", 9)):
+        hass = _hass([])
+        await async_remove_event(
+            hass, {"summary": "dentist", "day": "2026-11-09"}, NOW, user_message=message
+        )
+        start = hass.entity.async_get_events.await_args.args[1]
+        assert start == datetime(2026, 11, day, 0, 0, tzinfo=TZ)

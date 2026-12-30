@@ -71,7 +71,8 @@ def registries():
             started.append(p)
 
     yield start
-    for p in started:
+    # Last first: a test that starts them twice would leave one behind.
+    for p in reversed(started):
         p.stop()
 
 
@@ -278,3 +279,163 @@ async def test_a_thermostat_with_an_auto_mode_keeps_using_it(registries) -> None
     assert _calls(hass) == [
         ("set_hvac_mode", "climate.roommind_office", {"hvac_mode": "auto"})
     ]
+
+
+# --- Comfort and eco, and all rooms at once ----------------------------------
+# "Set the heating to comfort in all rooms" switched every room to "heat",
+# which they were on already, and was confirmed; the flat stayed cold
+# (2026-12-28).
+
+_ROOMS = ("bathroom", "bedroom", "kitchen")
+_PRESETS = ["none", "comfort", "eco", "manual"]
+
+
+def _rooms(preset="none", state="heat", action="idle", now=19.1, target=18.5, presets=_PRESETS):
+    areas = [_area(r, r) for r in _ROOMS] + [_area("aisle", "aisle")]
+    ents = [_entity(f"climate.{r}", area_id=r) for r in _ROOMS]
+    states = {}
+    for r in _ROOMS:
+        st = _state(state, r, ("off", "heat"))
+        st.attributes.update(
+            preset_modes=list(presets), preset_mode=preset, hvac_action=action,
+            current_temperature=now, temperature=target,
+        )
+        states[f"climate.{r}"] = st
+    return _make_hass(areas, ents, states)
+
+
+async def _say(registries, message, arguments, tool="set_climate_mode", home=None):
+    hass, *regs = home or _rooms()
+    registries(*regs)
+    registry = HALocalToolRegistry(hass)
+    with patch.object(registry, "_is_exposed", return_value=True):
+        out = await registry.call_tool(tool, arguments, user_message=message)
+    return out, _calls(hass)
+
+
+def _preset_calls(preset, rooms=_ROOMS):
+    return [("set_preset_mode", f"climate.{r}", {"preset_mode": preset}) for r in rooms]
+
+
+@pytest.mark.parametrize(("message", "arguments", "preset"), [
+    ("Set the heating to comfort in all rooms.", {"mode": "comfort", "area": "all"}, "comfort"),
+    # What the model sent that morning.
+    ("Set the heating to comfort in all rooms.", {"mode": "heat", "area": "all"}, "comfort"),
+    ("Set the heating to comfort in all rooms.", {"mode": "heat"}, "comfort"),
+    ("Stell die Heizung überall auf Komfort", {"mode": "heat"}, "comfort"),
+    ("Heizung in allen Räumen auf Eco", {"mode": "eco"}, "eco"),
+    ("Put the rooms on eco mode", {"mode": "eco"}, "eco"),
+    ("Yes.", {"mode": "comfort", "area": "all"}, "comfort"),
+])
+async def test_every_room_is_set_at_once(registries, message, arguments, preset) -> None:
+    out, calls = await _say(registries, message, arguments)
+    assert out == f"OK — set climate.bathroom, climate.bedroom, climate.kitchen to {preset}"
+    assert calls == _preset_calls(preset)
+
+
+async def test_all_thermostats_turned_on_to_comfort(registries) -> None:
+    out, calls = await _say(
+        registries, "Set the rooms all to comfort.",
+        {"action": "turn_on", "area": "all", "domain": "climate"}, tool="set_area_state",
+    )
+    assert out.startswith("OK — set climate.bathroom")
+    assert calls == _preset_calls("comfort")
+
+
+@pytest.mark.parametrize("arguments", [{"mode": "comfort", "area": "all"}, {"mode": "comfort"}])
+async def test_a_room_after_except_is_left_out(registries, arguments) -> None:
+    _, calls = await _say(registries, "All rooms on comfort except the bedroom", arguments)
+    assert calls == _preset_calls("comfort", ("bathroom", "kitchen"))
+
+
+async def test_a_named_room_alone(registries) -> None:
+    for arguments in ({"mode": "comfort", "area": "bedroom"}, {"mode": "comfort"}):
+        _, calls = await _say(registries, "Set the bedroom to comfort", arguments)
+        assert calls == _preset_calls("comfort", ("bedroom",))
+
+
+async def test_back_to_the_schedule_is_not_taken_for_comfort(registries) -> None:
+    _, calls = await _say(
+        registries, "End comfort in all rooms, back to the schedule",
+        {"mode": "auto", "area": "all"}, home=_rooms(preset="comfort"),
+    )
+    assert calls == _preset_calls("none")
+
+
+async def test_already_on_comfort(registries) -> None:
+    out, calls = await _say(
+        registries, "Bedroom to comfort", {"mode": "comfort", "area": "bedroom"},
+        home=_rooms(preset="comfort"),
+    )
+    assert out == "OK — climate.bedroom already comfort" and calls == []
+
+
+async def test_a_thermostat_that_is_off_is_switched_on_for_comfort(registries) -> None:
+    _, calls = await _say(
+        registries, "Bedroom to comfort", {"mode": "comfort", "area": "bedroom"},
+        home=_rooms(state="off", action="off"),
+    )
+    assert calls == [
+        ("set_hvac_mode", "climate.bedroom", {"hvac_mode": "heat"}),
+        *_preset_calls("comfort", ("bedroom",)),
+    ]
+
+
+async def test_no_such_preset_is_refused(registries) -> None:
+    out, calls = await _say(
+        registries, "Bedroom to comfort", {"mode": "comfort", "area": "bedroom"},
+        home=_rooms(presets=["none", "away"]),
+    )
+    assert out == (
+        "[set_climate_mode failed: climate.bedroom has no 'comfort' setting; it has none, away]"
+    )
+    assert calls == []
+
+
+async def test_one_room_that_fails_does_not_hide_the_others(registries) -> None:
+    home = _rooms()
+    states = home[0].states.get.side_effect
+    home[0].states.get.side_effect = lambda eid: (
+        SimpleNamespace(state="unavailable", attributes={}) if eid == "climate.bedroom" else states(eid)
+    )
+    out, calls = await _say(
+        registries, "All rooms to comfort", {"mode": "comfort", "area": "all"}, home=home
+    )
+    assert out == (
+        "OK — set climate.bathroom, climate.kitchen to comfort; "
+        "NOT changed: climate.bedroom is unavailable"
+    )
+    assert calls == _preset_calls("comfort", ("bathroom", "kitchen"))
+
+
+@pytest.mark.parametrize(("tool", "arguments"), [
+    ("set_climate_mode", {"mode": "heat", "area": "all"}),
+    ("set_area_state", {"action": "turn_on", "area": "all", "domain": "climate"}),
+])
+async def test_heating_that_is_on_but_idle_is_not_reported_as_done(
+    registries, tool, arguments
+) -> None:
+    out, calls = await _say(registries, "Turn on all the heating", arguments, tool=tool)
+    assert out.startswith("Nothing was changed.") and out.ok is False
+    assert "climate.bedroom (now 19.1 degrees, target 18.5)" in out
+    assert out.endswith("ask whether to set it to comfort.")
+    assert calls == []
+
+
+async def test_idle_rooms_do_not_hide_one_that_is_unavailable(registries) -> None:
+    home = _rooms()
+    home[0].states.get("climate.kitchen").state = "unavailable"
+    out, _ = await _say(
+        registries, "Turn on all the heating", {"mode": "heat", "area": "all"}, home=home
+    )
+    assert out.startswith("Nothing was changed. Not working: climate.kitchen is unavailable. On ")
+    assert out.ok is False
+
+
+async def test_heating_that_runs_is_reported_as_on(registries) -> None:
+    out, calls = await _say(
+        registries, "Turn on all the heating", {"mode": "heat", "area": "all"},
+        home=_rooms(action="heating", target=21),
+    )
+    assert out.startswith("OK — ") and out.endswith("already heat")
+    assert calls == []

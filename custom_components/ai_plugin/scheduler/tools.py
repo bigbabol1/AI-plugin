@@ -4,6 +4,7 @@ are the whole of what a small model knows about which of these to call."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 import logging
 from datetime import datetime, timedelta
 from typing import Any
@@ -25,6 +26,8 @@ from .when import (
     REPEATS,
     WhenError,
     describe,
+    describe_day,
+    next_occurrence,
     on_weekday_said,
     relative_day_said,
     resolve,
@@ -275,16 +278,49 @@ def place_label(job, scheduler=None) -> str:
     return f"when {who} leaves {name}"
 
 
-def _line(number: int, job, now, scheduler=None) -> str:
+def _entry(job, now, scheduler=None) -> str:
     kind = {KIND_COMMAND: "scheduled action"}.get(job.kind, job.kind)
     text = f": {job.text}" if job.text else ""
     repeat = f", repeats {job.repeat}" if job.repeat else ""
-    when = place_label(job, scheduler) or describe(job.due.astimezone(now.tzinfo), now)
-    return f"{number}. {kind} {when}{repeat}{text}"
+    due = job.due.astimezone(now.tzinfo)
+    when = place_label(job, scheduler) or describe(due, now)
+    if job.repeat == "biweekly":
+        # "Saturday at 09:00, repeats biweekly" was read out as "biweekly on
+        # Saturdays", with no word on which one (2026-12-27). The time comes
+        # last: before the repeat, the model gave the date and left it out.
+        when = f"{describe_day(due, now, dated=True)}, then every 2 weeks, at {due:%H:%M}"
+        repeat = ""
+    return f"{kind} {when}{repeat}{text}"
 
 
 def _listing(jobs, now, scheduler=None) -> str:
-    return "\n".join(_line(i, job, now, scheduler) for i, job in enumerate(jobs, 1))
+    return "\n".join(f"{i}. {_entry(job, now, scheduler)}" for i, job in enumerate(jobs, 1))
+
+
+def reminders_beside_calendar(scheduler, start, end, *, any_day: bool) -> str:
+    """The reminders to give along with a calendar that was read from ``start``
+    to ``end``: all of them, or only those due in that time. Asked "when is my
+    ultrasonic scan?", the model read the calendar and answered that there was
+    none, with a reminder set for it (2026-12-27)."""
+    now, lines = scheduler.now(), []
+    for job in scheduler.jobs():
+        if job.kind != KIND_REMINDER:
+            continue
+        if not any_day:
+            if job.waits_for_event:
+                continue
+            due = job.due
+            if due < start and job.repeat:
+                due = next_occurrence(due, job.repeat, start - timedelta(seconds=1), job.clock)
+            if not start <= due < end:
+                continue
+            # Without its repeat, unless it is due again in that time: "What's on
+            # this week?" left out the one that said "then every 2 weeks"
+            # (2026-12-27).
+            again = job.repeat and next_occurrence(due, job.repeat, due, job.clock) < end
+            job = replace(job, due=due, repeat=job.repeat if again else None)
+        lines.append(f"- {_entry(job, now, scheduler)}")
+    return "\n".join(lines)
 
 
 async def async_call_tool(

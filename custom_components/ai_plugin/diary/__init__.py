@@ -100,6 +100,19 @@ def _recall_query(text: str) -> str:
     return " ".join(kept) if kept else text
 
 
+def _telling_words(text: str) -> set[str]:
+    """Words that say what a turn is about, years and clock times included."""
+    found = set(re.findall(r"\d{1,2}:\d{2}|\w{4,}", text.lower()))
+    return found - _RECALL_FILLER - {"have", "time", "habe", "haben", "zeit"}
+
+
+def follows_up_on(turn: str, home: list[str]) -> bool:
+    """True when a turn is about the same thing as one of ``home``, turns that
+    were answered from the home: two such words in common."""
+    said = _telling_words(turn)
+    return any(len(said & _telling_words(text)) >= 2 for text in home)
+
+
 def _words(text: str) -> set[str]:
     """Longer words, cut to a stem-like prefix: "Linsensuppe" meets "Linsen"."""
     return {w[:6] for w in re.findall(r"\w+", text.lower()) if len(w) > 3}
