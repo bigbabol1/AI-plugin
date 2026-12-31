@@ -9,8 +9,10 @@ from homeassistant.core import HomeAssistant, callback
 import logging
 
 from .const import (
+    CONF_LIVE_FEED,
     CONF_MCP_SERVERS,
     CONF_MEMORY_ENABLED,
+    DEFAULT_LIVE_FEED,
     DEFAULT_MEMORY_ENABLED,
     DOMAIN,
 )
@@ -18,6 +20,7 @@ from .activity import ActivityLog, async_keep_activity, async_watch_sentence_tri
 from .announcements import AnnouncementLog, async_setup_announcement_log
 from .music_ducking import async_setup_listening_duck
 from .conversation_store import ConversationStore
+from .live_feed import LiveFeed
 from .diary import DiaryManager
 from .scheduler import Scheduler
 from .tools.memory import MemoryTool
@@ -95,6 +98,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "scheduler": scheduler,
         "diary": diary,
         "activity": activity,
+        # Live tool feed for admins; off by default, in memory only.
+        "live": LiveFeed(entry.options.get(CONF_LIVE_FEED, DEFAULT_LIVE_FEED)),
         "announcements": AnnouncementLog(),
         "conversations": conversations,
     }
@@ -137,6 +142,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     scheduler: Scheduler | None = (entry_data or {}).get("scheduler")
     if scheduler is not None:
         scheduler.async_unload()
+    live = (entry_data or {}).get("live")
+    if isinstance(live, LiveFeed):
+        # Subscribers hear "closed" and drop; the panel re-subscribes on reload.
+        live.close()
     mcp: MCPToolRegistry | None = (entry_data or {}).get("mcp")
     if mcp is not None:
         # Kill stdio subprocesses and close HTTP sessions to prevent zombies.

@@ -63,6 +63,11 @@ CONF_OFFLINE_FALLBACK = "offline_fallback"
 DEFAULT_OFFLINE_FALLBACK = True
 CONF_SHOW_PANEL = "show_panel"
 DEFAULT_SHOW_PANEL = True
+# Live feed of tool calls, results and progress for admins (panel + websocket
+# API): off (default), summary (names, outcomes, device, speaker) or full
+# (also speech, arguments and results, redacted). In memory only.
+CONF_LIVE_FEED = "live_feed"
+DEFAULT_LIVE_FEED = "off"
 # After a failed connection, later turns go straight to Assist for this long
 # instead of waiting for the server again.
 OFFLINE_RETRY_S = 60.0

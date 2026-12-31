@@ -87,6 +87,7 @@ from ..diary.writer import (
 )
 from ..exceptions import BackendUnreachable, OrchestratorError, TurnOverheard
 from ..i18n import L, SUPPORTED_LANGS
+from ..live_feed import LiveFeed, speaker_claim
 from ..providers import (
     OK_KEY,
     ToolResult,
@@ -299,6 +300,38 @@ _ENROLL_ASK_SECONDS = 120.0
 _IN_SCHEDULED_RUN: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "ai_plugin_in_scheduled_run", default=False
 )
+class _LiveTurn:
+    """The live feed's view of the turn running in this task."""
+
+    __slots__ = ("feed", "turn_id", "claim", "tool_limit")
+
+    def __init__(self, feed: LiveFeed, turn_id: str) -> None:
+        self.feed = feed
+        self.turn_id = turn_id
+        # The speaker fields once known (see _live_speaker).
+        self.claim: dict | None = None
+        # Set once the turn ended in the tool-limit question. The reply cannot
+        # carry this: _process_turn appends the question and returns a plain str.
+        self.tool_limit = False
+
+
+# The turn the live feed is following in this task; None when it is off.
+_LIVE_TURN: contextvars.ContextVar[_LiveTurn | None] = contextvars.ContextVar(
+    "ai_plugin_live_turn", default=None
+)
+
+
+def _live_emit(type: str, **fields) -> None:  # noqa: A002
+    """Tell the live feed what the turn just did. Never raises, never awaits."""
+    live = _LIVE_TURN.get()
+    if live is None:
+        return
+    try:
+        live.feed.emit(live.turn_id, type, **fields)
+    except Exception:  # noqa: BLE001 — the feed never fails a turn
+        _LOGGER.debug("AI Plugin: live feed emit failed", exc_info=True)
+
+
 class _ToolLimitReply(str):
     """What the model had said when a tool loop ran out of tool calls.
 
@@ -752,8 +785,12 @@ class Orchestrator(
         line, so a prompt read-in never starts or goes on during it.
         """
         self._turn_begin()
+        live_token, live_started = self._live_begin(message, conversation_id, device_id)
+        on_delta = self._live_tap(on_delta)
+        reply: str | None = None
+        failure: BaseException | None = None
         try:
-            return await self._process_turn(
+            reply = await self._process_turn(
                 message,
                 conversation_id,
                 language,
@@ -763,8 +800,116 @@ class Orchestrator(
                 sentence_trigger=sentence_trigger,
                 overheard_suspect=overheard_suspect,
             )
+            return reply
+        except BaseException as err:
+            failure = err
+            raise
         finally:
+            self._live_end(live_token, live_started, reply, failure, user_id)
             self._turn_end()
+
+    def _live(self) -> LiveFeed | None:
+        """This entry's live feed when it is on; None otherwise."""
+        try:
+            hass = getattr(self, "_hass", None)
+            entry = getattr(self, "_entry", None)
+            if hass is None or entry is None:
+                return None
+            live = (hass.data.get(DOMAIN) or {}).get(entry.entry_id, {}).get("live")
+        except Exception:  # noqa: BLE001
+            return None
+        return live if isinstance(live, LiveFeed) and live.enabled else None
+
+    def _live_begin(self, message: str, conversation_id: str, device_id: str | None):
+        """Open the turn in the live feed: (context token, start time)."""
+        live = self._live()
+        if live is None:
+            return None, 0.0
+        turn_id = live.start_turn(
+            conversation_id=conversation_id,
+            device_id=device_id,
+            text=message,
+            source="scheduled" if _IN_SCHEDULED_RUN.get() else "voice/text",
+        )
+        if turn_id is None:
+            return None, 0.0
+        return _LIVE_TURN.set(_LiveTurn(live, turn_id)), time.monotonic()
+
+    def _live_tap(self, on_delta):
+        """``on_delta`` with a copy of every sentence going to the live feed.
+
+        Only the sanitised sentences the gate forwards pass through here, never
+        what the model sent raw. The original listener is called first and
+        unchanged; with the feed off (or at summary level) it is returned as is.
+        """
+        live = self._live()
+        if on_delta is None or live is None or live.level != "full":
+            return on_delta
+        ctx = _LIVE_TURN.get()
+        if ctx is None:
+            return on_delta
+
+        def _tap(sentence: str) -> None:
+            try:
+                on_delta(sentence)
+            finally:
+                _live_emit("reply_delta", text=sentence.strip())
+
+        return _tap
+
+    def _live_end(self, token, started: float, reply, failure, user_id) -> None:
+        """Close the turn in the live feed and forget it."""
+        if token is None:
+            return
+        ctx = _LIVE_TURN.get()
+        try:
+            if ctx is not None:
+                claim = ctx.claim
+                if claim is None:
+                    claim = self._live_speaker(None, False, user_id, emit=False)
+                fields = dict(
+                    seconds=round(time.monotonic() - started, 2),
+                    ok=failure is None,
+                    tool_limit=ctx.tool_limit or isinstance(reply, _ToolLimitReply),
+                    **claim,
+                )
+                if failure is not None:
+                    fields["error"] = type(failure).__name__
+                else:
+                    fields["reply"] = reply or ""
+                ctx.feed.emit(ctx.turn_id, "turn_finished", **fields)
+        except Exception:  # noqa: BLE001 — the feed never fails a turn
+            _LOGGER.debug("AI Plugin: live feed could not finish a turn", exc_info=True)
+        finally:
+            _LIVE_TURN.reset(token)
+
+    def _live_speaker(self, speaker, checked: bool, user_id, *, emit: bool = True) -> dict:
+        """The speaker fields for the live feed, emitted once as ``speaker``.
+
+        A voice match or the signed-in person: a claim, never verified.
+        """
+        login_name = login_person = None
+        try:
+            hass = getattr(self, "_hass", None)
+            if speaker is None and hass is not None:
+                login_person = person_for_user(hass, user_id)
+                login_name = self._signed_in_name(user_id)
+        except Exception:  # noqa: BLE001
+            login_name = login_person = None
+        claim = speaker_claim(
+            checked=checked,
+            identity_name=getattr(speaker, "name", None),
+            identity_person_id=getattr(speaker, "person_id", None),
+            identity_score=getattr(speaker, "score", None),
+            login_name=login_name if isinstance(login_name, str) else None,
+            login_person_id=login_person if isinstance(login_person, str) else None,
+        )
+        ctx = _LIVE_TURN.get()
+        if ctx is not None:
+            ctx.claim = claim
+        if emit:
+            _live_emit("speaker", **claim)
+        return claim
 
     async def _process_turn(
         self,
@@ -1224,6 +1369,8 @@ class Orchestrator(
                     self._turn_speakers[device_id] = None
                 else:
                     self._turn_speakers.pop(device_id, None)
+            if _LIVE_TURN.get() is not None:
+                self._live_speaker(speaker, speaker_task is not None, user_id)
             diary = getattr(self, "_diary", None)
             diary_owner = (
                 self._speaking_person(device_id, user_id) if diary is not None else None
@@ -1910,6 +2057,9 @@ class Orchestrator(
                             )
             history_reply = stored_reply
             if limit_hit:
+                live_ctx = _LIVE_TURN.get()
+                if live_ctx is not None:
+                    live_ctx.tool_limit = True
                 # The question must be heard and read: no suppression for the
                 # actions that ran before the limit (the lights came on, but
                 # the user still has to be asked), and it is the last thing
@@ -2265,6 +2415,13 @@ class Orchestrator(
             # after the light had already dimmed (bedroom, 2026-12-12).
             if not (action_command or acted):
                 self._arm_wait(wait, "the model", voice_mode, device_id, gate)
+            model_started = time.monotonic()
+            model_ok = False
+            _live_emit(
+                "model_request",
+                iteration=iteration + 1,
+                max_iterations=self._max_tool_iterations,
+            )
             try:
                 if gate is not None and gate.active:
                     # Drop any unemitted tail from the previous iteration —
@@ -2283,6 +2440,7 @@ class Orchestrator(
                     response = await self._provider.async_chat(
                         messages, tool_schemas, **cap
                     )
+                model_ok = True
             except BackendUnreachable:
                 raise
             except OrchestratorError:
@@ -2294,6 +2452,12 @@ class Orchestrator(
                 continue
             finally:
                 self._disarm_wait(wait)
+                _live_emit(
+                    "model_done",
+                    iteration=iteration + 1,
+                    ok=model_ok,
+                    seconds=round(time.monotonic() - model_started, 2),
+                )
             last_response = response
 
             if not response.has_tool_calls:
@@ -2331,12 +2495,21 @@ class Orchestrator(
                     }
                     messages.append(assistant_msg)
                     history_messages.append(assistant_msg)
+                    _live_emit("tool_call", name=rec_name, arguments=rec_args, recovered=True)
+                    recovered_started = time.monotonic()
                     result = await self._dispatch_tool(
                         rec_name, rec_args, user_id, voice_mode, user_message,
                         device_id=device_id, language=language,
                         available_tools=valid_tool_names,
                     )
                     result = self._with_time_left(rec_name, rec_args, user_message, result)
+                    _live_emit(
+                        "tool_result",
+                        name=rec_name,
+                        ok=bool(tool_ok(result)),
+                        seconds=round(time.monotonic() - recovered_started, 2),
+                        result=str(result),
+                    )
                     tool_msg = {
                         "role": "tool",
                         "tool_call_id": call_id,
@@ -2365,11 +2538,13 @@ class Orchestrator(
             for tc in response.tool_calls:
                 if tc.name in blocked:
                     _LOGGER.info("AI Plugin: %s refused in a look-up retry", tc.name)
+                    _live_emit("tool_skipped", name=tc.name, reason="blocked")
                     messages.append(tc.to_tool_result_message(RETRY_WRITE_REFUSED))
                     continue
                 lookup_key = self._lookup_key(tc.name, tc.arguments)
                 if lookup_key is not None and lookup_key in seen_lookups:
                     _LOGGER.debug("AI Plugin: %s repeated with the same arguments — not run", tc.name)
+                    _live_emit("tool_skipped", name=tc.name, reason="repeated")
                     msg = tc.to_tool_result_message(REPEATED_LOOKUP_RESULT.format(name=tc.name))
                     messages.append(msg)
                     history_messages.append(msg)
@@ -2384,6 +2559,7 @@ class Orchestrator(
                         "AI Plugin: second colour %r for the same room in one turn — not run",
                         colour_scope[1],
                     )
+                    _live_emit("tool_skipped", name=tc.name, reason="room_colour")
                     msg = tc.to_tool_result_message(ROOM_COLOUR_REPLACED_RESULT)
                     messages.append(msg)
                     history_messages.append(msg)
@@ -2392,12 +2568,20 @@ class Orchestrator(
                     room_colour = colour_scope
                 self._arm_wait_line(wait, tc.name, voice_mode, device_id, gate)
                 tool_started = time.monotonic()
+                _live_emit("tool_call", name=tc.name, arguments=tc.arguments)
                 result = await self._dispatch_tool(
                     tc.name, tc.arguments, user_id, voice_mode, user_message,
                     device_id=device_id, language=language,
                     available_tools=valid_tool_names,
                 )
                 result = self._with_time_left(tc.name, tc.arguments, user_message, result)
+                _live_emit(
+                    "tool_result",
+                    name=tc.name,
+                    ok=bool(tool_ok(result)),
+                    seconds=round(time.monotonic() - tool_started, 2),
+                    result=str(result),
+                )
                 _LOGGER.debug(
                     "AI Plugin: tool %s took %.2f s", tc.name, time.monotonic() - tool_started
                 )
@@ -2435,6 +2619,7 @@ class Orchestrator(
                     gate.close()
                 return enroll_reply, history_messages
 
+        _live_emit("tool_limit", iterations=self._max_tool_iterations)
         return (
             _ToolLimitReply(last_response.reply_text() if last_response else ""),
             history_messages,
@@ -2619,12 +2804,21 @@ class Orchestrator(
         if cancels_broadcast(message, lang):
             return L.template("message_cancelled", lang)
         person = pending[0]
+        _live_emit("tool_call", name=TELL_TOOL, arguments={"message": message, "person": person})
+        tell_started = time.monotonic()
         result = await self._dispatch_tool(
             TELL_TOOL,
             {"message": message, "person": person},
             user_id=user_id,
             device_id=device_id,
             language=lang,
+        )
+        _live_emit(
+            "tool_result",
+            name=TELL_TOOL,
+            ok=bool(tool_ok(result)),
+            seconds=round(time.monotonic() - tell_started, 2),
+            result=str(result),
         )
         if not tool_ok(result):
             _LOGGER.info("AI Plugin: sending the answer failed: %s", result)

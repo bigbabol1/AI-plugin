@@ -31,6 +31,7 @@ from ..const import (
     DOMAIN,
     FEATURE_TOOLS,
 )
+from ..live_feed import LiveFeed
 from .logic import (
     SECRET_FIELDS,
     TIMER_ACTIONS,
@@ -372,6 +373,10 @@ async def ws_status(hass, connection, msg):
     }
     if not admin:
         result = for_non_admin(result)
+    else:
+        # Only the level, so the page knows whether to subscribe; no events.
+        live = data.get("live")
+        result["live_feed"] = live.level if isinstance(live, LiveFeed) else "off"
     connection.send_result(msg["id"], result)
 
 
@@ -955,6 +960,46 @@ async def ws_reload(hass, connection, msg):  # noqa: D103
     connection.send_result(msg["id"], {"reloaded": bool(ok)})
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): "ai_plugin/live/subscribe",
+    vol.Optional("device_id"): str,
+    vol.Optional("since_seq"): vol.All(int, vol.Range(min=0)),
+    vol.Optional("epoch"): vol.All(str, vol.Length(max=64)),
+    **_ENTRY,
+})
+@websocket_api.require_admin
+@callback
+def ws_live_subscribe(hass, connection, msg):
+    """Stream the live tool feed to an admin. Events are in memory only; the
+    subscription ends with the connection, and the feed sends ``closed``
+    when the entry unloads."""
+    entry, data = _need_entry(hass, connection, msg)
+    if entry is None:
+        return
+    live = data.get("live")
+    if not isinstance(live, LiveFeed) or not live.enabled:
+        connection.send_error(
+            msg["id"], "not_enabled", "The live feed is off. Turn it on under Advanced."
+        )
+        return
+    msg_id = msg["id"]
+
+    def _send(event: dict) -> None:
+        connection.send_message(
+            websocket_api.event_message(
+                msg_id, {**event, "device_name": _device_name(hass, event.get("device"))}
+            )
+        )
+
+    connection.send_result(msg_id, {"level": live.level, "seq": live.seq, "epoch": live.epoch})
+    connection.subscriptions[msg_id] = live.subscribe(
+        _send,
+        device_id=msg.get("device_id"),
+        since_seq=msg.get("since_seq"),
+        epoch=msg.get("epoch"),
+    )
+
+
 _COMMANDS = (
     ws_reload,
     ws_entries, ws_status, ws_settings, ws_settings_save, ws_models,
@@ -962,6 +1007,7 @@ _COMMANDS = (
     ws_voice, ws_voice_enroll, ws_voice_delete,
     ws_memory, ws_memory_forget, ws_memory_edit, ws_diary_edit, ws_diary_delete, ws_schedule_cancel,
     ws_timer,
+    ws_live_subscribe,
     ws_activity_delete,
 )
 

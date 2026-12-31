@@ -38,6 +38,7 @@ from ..const import (
     CONF_MAX_TOOL_ITERATIONS,
     CONF_CACHE_METRICS,
     CONF_KEEP_ALIVE,
+    CONF_LIVE_FEED,
     CONF_PROMPT_WARMUP,
     CONF_PRUNE_TOOL_SCHEMAS,
     CONF_RESPONSE_TIMEOUT,
@@ -71,6 +72,7 @@ from ..const import (
     MAX_DIARY_DAYS,
     MAX_CONVERSATION_MEMORY,
     DEFAULT_ENABLE_THINKING,
+    DEFAULT_LIVE_FEED,
     DEFAULT_LOCATION_BIAS,
     DEFAULT_MAX_RESULTS,
     DEFAULT_MAX_TOOL_ITERATIONS,
@@ -426,6 +428,19 @@ def _advanced_schema(current: dict[str, Any], hass: Any) -> vol.Schema:
                 CONF_SHOW_PANEL,
                 default=current.get(CONF_SHOW_PANEL, DEFAULT_SHOW_PANEL),
             ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_LIVE_FEED,
+                default=current.get(CONF_LIVE_FEED, DEFAULT_LIVE_FEED),
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[
+                        {"value": "off", "label": "Off"},
+                        {"value": "summary", "label": "Summary (tool names, outcomes, device, speaker)"},
+                        {"value": "full", "label": "Full (also speech, arguments and results)"},
+                    ],
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
             vol.Optional(
                 CONF_TIMER_ANNOUNCE,
                 default=current.get(CONF_TIMER_ANNOUNCE, DEFAULT_TIMER_ANNOUNCE),

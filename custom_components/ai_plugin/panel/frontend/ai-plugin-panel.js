@@ -411,6 +411,7 @@ class AIPluginPanel extends HTMLElement {
   set route(_v) {}
 
   connectedCallback() {
+    if (this._started) this._liveStart();
     this._timer = setInterval(() => this._tick(), 5000);
     this._clock = setInterval(() => this._tickClocks(), 1000);
     this._vis = () => document.visibilityState === "visible" && this._tick();
@@ -421,6 +422,208 @@ class AIPluginPanel extends HTMLElement {
     clearInterval(this._timer);
     clearInterval(this._clock);
     document.removeEventListener("visibilitychange", this._vis);
+    this._liveStop();
+  }
+
+  // ── Live tool activity (admins only; events stay in memory on the server) ──
+
+  async _liveStart() {
+    if (this._liveUnsub || this._liveStarting || !this._isAdmin() || !this._entryId) return;
+    if (!this._status || !this._status.live_feed || this._status.live_feed === "off") return;
+    if (!this._hass || !this._hass.connection) return;
+    // The subscribe message is the object Home Assistant's websocket library
+    // sends again by itself after a reconnect (it reuses the same object and
+    // the same callback, and the callback never sees the result). So the
+    // cursor lives in it and moves with every event: the resubscribe then asks
+    // for what was missed while the socket was down. Without a cursor yet it
+    // asks from the start, and the server's replay is bounded.
+    const msg = { type: "ai_plugin/live/subscribe", entry_id: this._entryId, since_seq: this._liveEpoch ? this._liveSeq || 0 : 0 };
+    if (this._liveEpoch) msg.epoch = this._liveEpoch;
+    // One run per subscription. A later entry switch or reset changes the
+    // generation, and then whatever this run was doing is let go; a run that
+    // was released is dead, and a late event of it (one already on the wire
+    // when the unsubscribe went out) must not touch the next run.
+    const run = { gen: this._liveGen || 0, closed: false, dead: false, msg };
+    this._liveStarting = run;
+    try {
+      const unsub = await this._hass.connection.subscribeMessage((ev) => this._liveEvent(ev, run), msg);
+      if (!this.isConnected || run.closed || run.gen !== (this._liveGen || 0)) {
+        run.dead = true;
+        this._liveRelease(unsub);
+      } else {
+        this._liveUnsub = unsub;
+        this._liveRun = run;
+        this._liveError = null;
+      }
+    } catch (e) {
+      if (run.gen === (this._liveGen || 0)) this._liveError = (e && e.message) || String(e);
+    } finally {
+      if (this._liveStarting === run) this._liveStarting = null;
+    }
+    if (run.gen === (this._liveGen || 0)) this._liveRefresh();
+  }
+
+  _liveRelease(unsub) {
+    if (!unsub) return;
+    try {
+      const done = unsub();
+      if (done && typeof done.catch === "function") done.catch(() => {});
+    } catch (_e) {
+      /* the connection is already gone */
+    }
+  }
+
+  // Ends the subscription; what was shown stays so a reconnect can resume.
+  _liveStop() {
+    const unsub = this._liveUnsub;
+    this._liveUnsub = null;
+    if (this._liveRun) this._liveRun.dead = true;
+    this._liveRun = null;
+    // A subscribe still in flight is let go too once it returns.
+    if (this._liveStarting) this._liveStarting.closed = true;
+    this._liveRelease(unsub);
+  }
+
+  // Forgets the feed altogether (another entry, or a feed that was reloaded).
+  _liveReset() {
+    this._liveGen = (this._liveGen || 0) + 1;
+    this._liveStarting = null;
+    this._liveStop();
+    this._liveSeq = 0;
+    this._liveEpoch = null;
+    this._liveTurns = [];
+    this._liveClosed = false;
+    this._liveError = null;
+  }
+
+  _liveEvent(ev, run) {
+    if (!ev || typeof ev !== "object") return;
+    // A run that was stopped or closed (also while its subscribe call was
+    // still in flight) accepts nothing more.
+    if (run && (run.dead || run.closed || run.gen !== (this._liveGen || 0))) return;
+    if (typeof ev.epoch === "string" && ev.epoch !== this._liveEpoch) {
+      // The first event of a feed, or a feed that was reloaded and numbers from 1 again.
+      this._liveSeq = 0;
+      this._liveTurns = [];
+      this._liveEpoch = ev.epoch;
+    }
+    if (typeof ev.seq === "number") {
+      if (ev.seq <= (this._liveSeq || 0)) return;
+      this._liveSeq = ev.seq;
+    }
+    // Keep the message the library resubscribes with pointing at what was shown.
+    if (run && run.msg && this._liveEpoch) {
+      run.msg.since_seq = this._liveSeq || 0;
+      run.msg.epoch = this._liveEpoch;
+    }
+    if (ev.type === "closed") {
+      if (run) run.closed = true;
+      if (run) run.dead = true;
+      this._liveStop();
+      this._liveClosed = true;
+      this._liveRefresh();
+      return;
+    }
+    this._liveClosed = false;
+    const turns = (this._liveTurns = this._liveTurns || []);
+    let t = turns.find((x) => x.id === ev.turn);
+    if (!t) {
+      t = { id: ev.turn, device: ev.device_name || ev.device || "", source: ev.source || "", text: "", lines: [], partial: "", done: false };
+      turns.unshift(t);
+      if (turns.length > 12) turns.length = 12;
+    }
+    if (ev.device_name) t.device = ev.device_name;
+    if (ev.type === "turn_started") {
+      t.text = ev.text || "";
+      t.source = ev.source || t.source;
+    } else if (ev.type === "speaker") {
+      t.speaker = ev;
+    } else if (ev.type === "reply_delta") {
+      t.partial = `${t.partial}${t.partial ? " " : ""}${ev.text || ""}`;
+    } else if (ev.type === "turn_finished") {
+      t.done = true;
+      t.ok = ev.ok !== false;
+      t.reply = ev.reply || "";
+      t.partial = "";
+      t.error = ev.error || "";
+      t.limit = !!ev.tool_limit;
+      if (ev.speaker_name) t.speaker = ev;
+    } else {
+      t.lines.push(ev);
+      if (t.lines.length > 60) t.lines.shift();
+    }
+    this._liveRefresh();
+  }
+
+  _liveRefresh() {
+    const body = this.shadowRoot && this.shadowRoot.getElementById("livebody");
+    if (body) body.innerHTML = this._liveBody();
+  }
+
+  _liveSpeaker(sp) {
+    if (!sp || !sp.speaker_name) return "";
+    if (sp.speaker_basis === "voice_match") return `<span class="chip v">probably ${esc(sp.speaker_name)} (voice match, not verified)</span>`;
+    if (sp.speaker_basis === "ha_login") return `<span class="chip">${esc(sp.speaker_name)} (login)</span>`;
+    return "";
+  }
+
+  _liveLine(e) {
+    const clip = (v, n) => {
+      const x = typeof v === "string" ? v : JSON.stringify(v ?? "");
+      return x.length > n ? `${x.slice(0, n)}…` : x;
+    };
+    switch (e.type) {
+      case "model_request":
+        return `asking the model (${esc(e.iteration)}/${esc(e.max_iterations)})`;
+      case "model_done":
+        return `model ${e.ok ? "answered" : "failed"}${e.seconds != null ? ` in ${esc(e.seconds)}s` : ""}`;
+      case "tool_call":
+        return `→ <b>${esc(e.name)}</b> ${esc(clip(e.arguments, 160))}`;
+      case "tool_result":
+        return `← <b>${esc(e.name)}</b> ${e.ok ? "ok" : '<span style="color:var(--red)">failed</span>'}${e.seconds != null ? ` ${esc(e.seconds)}s` : ""} ${esc(clip(e.result, 200))}`;
+      case "tool_skipped":
+        return `skipped <b>${esc(e.name)}</b> (${esc(e.reason)})`;
+      case "tool_limit":
+        return `tool limit reached (${esc(e.iterations)})`;
+      case "truncated":
+        return `more events were left out (${esc(e.reason)})`;
+      default:
+        return esc(e.type);
+    }
+  }
+
+  _liveBody() {
+    if (this._liveError) return `<div class="empty">${esc(this._liveError)}</div>`;
+    const turns = this._liveTurns || [];
+    const note = this._liveClosed ? `<div class="small">The feed was closed (the plugin reloaded). It reconnects by itself.</div>` : "";
+    if (!turns.length) return `${note}<div class="empty">${this._liveUnsub ? "Waiting for the next turn" : "Not connected"}</div>`;
+    return (
+      note +
+      `<div class="feed">${turns
+        .map((t) => {
+          const lines = t.lines.map((e) => `<div class="a">${this._liveLine(e)}</div>`).join("");
+          const tail = t.done
+            ? t.reply
+              ? `<div class="a">${esc(t.reply)}</div>`
+              : ""
+            : t.partial
+              ? `<div class="a" style="opacity:.6">${esc(t.partial)}…</div>`
+              : "";
+          const state = !t.done ? "running" : t.ok ? "done" : "failed" + (t.error ? " (" + t.error + ")" : "");
+          return `<div class="turn${t.done && !t.ok ? " error" : ""}"><div class="meta"><span>${esc(t.device || "no device")}</span>${t.source === "scheduled" ? `<span class="chip">scheduled</span>` : ""}${this._liveSpeaker(t.speaker)}<span>${esc(state)}${t.limit ? " · tool limit" : ""}</span></div>
+            <div class="q">${esc(t.text)}</div>${lines}${tail}</div>`;
+        })
+        .join("")}</div>`
+    );
+  }
+
+  _liveCard() {
+    const level = this._status && this._status.live_feed;
+    if (!this._isAdmin() || !level || level === "off") return "";
+    return `<div class="card"><h2>Live activity</h2>
+      <div class="sub">Tool calls and results as they happen, kept in memory only (${esc(level)} level). The speaker shown is a guess, not a verified identity.
+        <button class="btn ghost sm" data-act="livetoggle">${this._liveOpen ? "Hide" : "Show"}</button></div>
+      ${this._liveOpen ? `<div id="livebody">${this._liveBody()}</div>` : ""}</div>`;
   }
 
   // Users who are not admins see the Core tab without its controls, and the
@@ -481,6 +684,7 @@ class AIPluginPanel extends HTMLElement {
     await Promise.all([this._loadStatus(), this._loadSettings()]);
     this._render();
     this._loadTabData();
+    this._liveStart();
   }
 
   async _loadStatus() {
@@ -522,8 +726,16 @@ class AIPluginPanel extends HTMLElement {
     if (document.visibilityState !== "visible" || !this._entryId || this._busy) return;
     if (this._tab === "core") {
       await this._loadStatus();
+      if (this._status && this._status.live_feed === "off") this._liveStop();
+      else this._liveStart();
       this._renderMain();
       this._renderHeaderStatus();
+    } else if (!this._liveUnsub) {
+      // Keeping the live feed connected does not depend on the open tab: a
+      // closed feed (the plugin reloaded) or a dropped subscription is
+      // reopened here from the last known status, so the card is current when
+      // the Core tab is shown again. The status itself is only refreshed on Core.
+      this._liveStart();
     }
   }
 
@@ -737,6 +949,7 @@ class AIPluginPanel extends HTMLElement {
         <div class="tile"><b>${s.scheduled}</b><span>Scheduled</span></div>
       </div>
       ${this._timersCard(s)}
+      ${this._liveCard()}
       <div class="cols">
         <div class="card"><h2>Tool usage</h2><div class="sub">Since the last start.</div>
           ${Object.keys(tools).length ? `<div class="bars">${Object.entries(tools).map(([k, v]) => `<div class="bar"><em>${esc(k)}</em><div class="track"><div class="fill" style="width:${(v / tmax) * 100}%"></div></div><span>${v}</span></div>`).join("")}</div>` : `<div class="empty">No tools used yet</div>`}
@@ -1038,6 +1251,7 @@ class AIPluginPanel extends HTMLElement {
   _onInput(e, isChange) {
     const t = e.target;
     if (t.dataset.act === "entry" && isChange) {
+      this._liveReset();
       this._entryId = t.value;
       this._edits = {};
       this._mcpEdit = null;
@@ -1131,6 +1345,9 @@ class AIPluginPanel extends HTMLElement {
         this._toast(err.message || String(err), true);
       }
       setTimeout(() => this._loadAll(), 1500);
+    } else if (act === "livetoggle") {
+      this._liveOpen = !this._liveOpen;
+      this._renderMain();
     } else if (act === "menu") {
       this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
     } else if (act === "discard") {
